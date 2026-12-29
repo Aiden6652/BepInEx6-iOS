@@ -11,6 +11,28 @@ namespace BepInEx;
 /// </summary>
 public static class Paths
 {
+    // iOS native port: detected from the OS filesystem, not from environment variables.
+    private static readonly bool IsIOS =
+        System.IO.Directory.Exists("/System/Library/AccessibilityBundles");
+
+    [System.Runtime.InteropServices.DllImport("libSystem.dylib", EntryPoint = "_NSGetExecutablePath",
+        CallingConvention = System.Runtime.InteropServices.CallingConvention.Cdecl)]
+    private static extern int NSGetExecutablePath(byte[] buffer, ref uint size);
+
+    private static string GetIOSAppBundlePath()
+    {
+        var buf = new byte[1024];
+        uint size = (uint)buf.Length;
+        if (NSGetExecutablePath(buf, ref size) != 0)
+            return null;
+        var exe = System.Text.Encoding.UTF8.GetString(buf, 0, (int)System.Array.IndexOf(buf, (byte)0));
+        var slash = exe.LastIndexOf('/');
+        if (slash <= 0) return null;
+        var dir = exe.Substring(0, slash);
+        var app = dir.LastIndexOf(".app/", System.StringComparison.Ordinal);
+        return app >= 0 ? exe.Substring(0, app + 4) : dir;
+    }
+
     // TODO: Why is this in Paths?
     /// <summary>
     ///    BepInEx version.
@@ -105,6 +127,36 @@ public static class Paths
                                          bool gameDataRelativeToManaged = false,
                                          string[] dllSearchPath = null)
     {
+        // iOS native path mapping: read-only app bundle + writable Documents/BepInEx,
+        // mirroring the PC layout so unmodified PC plugins resolve their paths.
+        if (IsIOS)
+        {
+            var home = System.Environment.GetEnvironmentVariable("HOME") ?? "/var/mobile";
+            var documents = Path.Combine(home, "Documents");
+            var appBundle = GetIOSAppBundlePath() ?? documents;
+
+            ExecutablePath = appBundle;
+            ProcessName = Path.GetFileNameWithoutExtension(appBundle);
+            GameRootPath = documents;
+            BepInExRootPath = Path.Combine(documents, "BepInEx");
+            var dataInBundle = Path.Combine(appBundle, "Data");
+            GameDataPath = Directory.Exists(dataInBundle)
+                               ? dataInBundle
+                               : Path.Combine(Path.Combine(appBundle, "Frameworks"), "UnityFramework.framework");
+            ManagedPath = Path.Combine(BepInExRootPath, "core");
+            ConfigPath = Path.Combine(BepInExRootPath, "config");
+            BepInExConfigPath = Path.Combine(ConfigPath, "BepInEx.cfg");
+            PluginPath = Path.Combine(BepInExRootPath, "plugins");
+            PatcherPluginPath = Path.Combine(BepInExRootPath, "patchers");
+            BepInExAssemblyDirectory = Path.Combine(BepInExRootPath, "core");
+            BepInExAssemblyPath = Path.Combine(BepInExAssemblyDirectory,
+                                               $"{Assembly.GetExecutingAssembly().GetName().Name}.dll");
+            CachePath = Path.Combine(BepInExRootPath, "cache");
+            DllSearchPaths = (dllSearchPath ?? new string[0]).Concat(new[] { ManagedPath })
+                                                            .Where(p => p != null).Distinct().ToArray();
+            return;
+        }
+
         ExecutablePath = executablePath;
         ProcessName = Path.GetFileNameWithoutExtension(executablePath);
 

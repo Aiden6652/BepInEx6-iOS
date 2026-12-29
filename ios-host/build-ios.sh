@@ -90,9 +90,40 @@ if [ "$MI_FULL" -ne 1 ] || [ "$MI_STUB" -ne 0 ]; then
 fi
 
 # ---------------------------------------------------------------------------
-# 3. Compile the native host dylib
+# 3. Rebuild Dobby (iOS execute-only flip, no brk) and strip upstream DobbyDestroy
 # ---------------------------------------------------------------------------
-printf '*\n_SystemNative_*\n_GlobalizationNative_*\n' > "$OUT/export_list.txt"
+DOBBY_A="$ROOT/dobby/libdobby.a"
+if [ ! -f "$DOBBY_A" ] || [ ! -f "$ROOT/dobby/rebuild_dobby_ios.sh" ]; then
+    echo "FATAL: ios-host/dobby/ incomplete" >&2
+    exit 1
+fi
+echo "rebuilding Dobby iOS arm64 (vm_read / anonymous page / vm_write, no brk)..."
+bash "$ROOT/dobby/rebuild_dobby_ios.sh"
+
+AR_BIN="ar"
+command -v llvm-ar >/dev/null 2>&1 && AR_BIN="llvm-ar"
+NM_BIN="nm"
+command -v llvm-nm >/dev/null 2>&1 && NM_BIN="llvm-nm"
+
+# dobby.cpp.o defines upstream DobbyDestroy (writes back code page -> SIGSEGV on iOS).
+# Our dobby_shim.c supplies the no-op DobbyDestroy + two-stage Prepare/Commit bridge.
+DOBBY_A_CLEAN="$CACHE/libdobby_ios_clean.a"
+cp -f "$DOBBY_A" "$DOBBY_A_CLEAN"
+"$AR_BIN" d "$DOBBY_A_CLEAN" dobby.cpp.o
+MEMBERS=$("$AR_BIN" t "$DOBBY_A_CLEAN" | wc -l | tr -d ' ')
+if [ "$MEMBERS" -lt 50 ] || "$NM_BIN" -g "$DOBBY_A_CLEAN" 2>/dev/null | grep -q 'T _DobbyDestroy'; then
+    echo "FATAL: Dobby archive cleanup failed (members=$MEMBERS)" >&2
+    exit 1
+fi
+"$AR_BIN" t "$DOBBY_A_CLEAN" | grep -qx 'code-patch-tool-darwin.cc.o' || {
+    echo "FATAL: patched code-patch-tool-darwin.cc.o missing" >&2; exit 1;
+}
+echo "Dobby ready: $DOBBY_A_CLEAN ($MEMBERS members)"
+
+# ---------------------------------------------------------------------------
+# 4. Compile the native host dylib
+# ---------------------------------------------------------------------------
+printf '*\n_SystemNative_*\n_GlobalizationNative_*\n_DobbyHook\n_DobbyPrepare\n_DobbyCommit\n_DobbyDestroy\n' > "$OUT/export_list.txt"
 
 # shellcheck disable=SC2206
 FORCE_ARGS=()
@@ -107,23 +138,26 @@ echo "compiling ios-host/host.c -> libBepInEx6IOS.dylib"
     -dynamiclib \
     -Wl,-exported_symbols_list,"$OUT/export_list.txt" \
     "$ROOT/host.c" \
+    "$ROOT/dobby_shim.c" \
     "${LIBS[@]}" \
     "${FORCE_ARGS[@]}" \
+    -Wl,-force_load,"$DOBBY_A_CLEAN" \
     -framework Foundation -framework CoreFoundation -framework Security \
     -lSystem -lresolv -lz -liconv \
     -o "$OUT/libBepInEx6IOS.dylib"
 
 # Verify critical exports are present in the final dylib.
-for sym in _mono_jit_init_version _mono_dllmap_insert _SystemNative_GetEnv; do
+for sym in _mono_jit_init_version _mono_dllmap_insert _SystemNative_GetEnv \
+           _DobbyHook _DobbyPrepare _DobbyCommit _DobbyDestroy; do
     if ! nm -gU "$OUT/libBepInEx6IOS.dylib" | grep -q "$sym"; then
         echo "FATAL: required symbol $sym missing from libBepInEx6IOS.dylib" >&2
         exit 1
     fi
 done
-echo "verified: MonoVM + CoreLib shim exports present"
+echo "verified: MonoVM + CoreLib shims + Dobby iOS flip exports present"
 
 # ---------------------------------------------------------------------------
-# 4. Assemble BepInEx/core (BCL + upstream BepInEx6 managed chain + deps)
+# 5. Assemble BepInEx/core (BCL + iOS-native BepInEx6 managed chain + deps)
 #    Copy BCL first, then BepInEx DLLs so our assemblies win on name collisions.
 # ---------------------------------------------------------------------------
 cp "$IOS_NATIVE/System.Private.CoreLib.dll" "$OUT/BepInEx/core/" 2>/dev/null || \

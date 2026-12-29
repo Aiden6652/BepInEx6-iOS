@@ -39,6 +39,10 @@ internal static class PlatformUtils
     /// </summary>
     public static void SetPlatform()
     {
+        // MonoMod freezes PlatformHelper.Current on first write; repeated calls are no-ops.
+        if (PlatformHelper.Current != Platform.Unknown)
+            return;
+
         var current = Platform.Unknown;
 
         // For old Mono, get from a private property to accurately get the platform.
@@ -59,10 +63,12 @@ internal static class PlatformUtils
         else if (platID.Contains("lin") || platID.Contains("unix"))
             current = Platform.Linux;
 
-        if (current.Is(Platform.Linux) && Directory.Exists("/data") && File.Exists("/system/build.prop"))
-            current = Platform.Android;
-        else if (current.Is(Platform.Unix) && Directory.Exists("/System/Library/AccessibilityBundles"))
+        // iOS native port: embedded Mono reports MacOSX on iOS, so detect from iOS-exclusive
+        // filesystem markers before any macOS-specific native call is made.
+        if (Directory.Exists("/System/Library/AccessibilityBundles"))
             current = Platform.iOS;
+        else if (current.Is(Platform.Linux) && Directory.Exists("/data") && File.Exists("/system/build.prop"))
+            current = Platform.Android;
 
         if (current.Is(Platform.Windows))
         {
@@ -99,7 +105,8 @@ internal static class PlatformUtils
         else
             current |= IntPtr.Size >= 8 ? Platform.Bits64 : 0;
 
-        if ((current.Is(Platform.MacOS) || current.Is(Platform.Linux)) && Type.GetType("Mono.Runtime") != null)
+        if (!current.Is(Platform.iOS) &&
+            (current.Is(Platform.MacOS) || current.Is(Platform.Linux)) && Type.GetType("Mono.Runtime") != null)
         {
             string arch;
             IntPtr result;
@@ -124,13 +131,16 @@ internal static class PlatformUtils
             if (result == IntPtr.Zero && (arch.StartsWith("aarch") || arch.StartsWith("arm")))
                 current |= Platform.ARM;
         }
-        else
+        else if (!current.Is(Platform.iOS))
         {
             // Detect ARM based on PE info or uname.
             typeof(object).Module.GetPEKind(out var peKind, out var machine);
             if (machine == (ImageFileMachine) 0x01C4 /* ARM, .NET Framework 4.5 */)
                 current |= Platform.ARM;
         }
+
+        if (current.Is(Platform.iOS))
+            current |= Platform.Bits64 | Platform.ARM;
 
         PlatformHelper.Current = current;
     }

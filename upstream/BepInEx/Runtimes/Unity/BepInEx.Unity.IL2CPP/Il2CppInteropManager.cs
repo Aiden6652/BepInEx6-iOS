@@ -46,10 +46,14 @@ internal static partial class Il2CppInteropManager
         LibCpp2IlBinaryRegistry.RegisterBuiltInBinarySupport();
     }
 
+    // iOS native port: Unity's IL2CPP runtime is exported by UnityFramework, not GameAssembly.dll,
+    // and base libraries cannot be downloaded at runtime on a sideloaded app.
+    internal static readonly bool IsIOS = IOSNative.IsIOS;
+
     private static readonly ConfigEntry<bool> UpdateInteropAssemblies =
         ConfigFile.CoreConfig.Bind("IL2CPP",
                                    "UpdateInteropAssemblies",
-                                   true,
+                                   !IsIOS,
                                    new StringBuilder()
                                        .AppendLine("Whether to run Il2CppInterop automatically to generate Il2Cpp support assemblies when they are outdated.")
                                        .AppendLine("If disabled assemblies in `BepInEx/interop` won't be updated between game or BepInEx updates!")
@@ -76,7 +80,7 @@ internal static partial class Il2CppInteropManager
 
     private static readonly ConfigEntry<bool> ScanMethodRefs = ConfigFile.CoreConfig.Bind(
      "IL2CPP", "ScanMethodRefs",
-     Environment.Is64BitProcess,
+     Environment.Is64BitProcess && !IsIOS,
      "If enabled, Il2CppInterop will use xref to find dead methods and generate CallerCount attributes.");
 
     private static readonly ConfigEntry<bool> DumpDummyAssemblies = ConfigFile.CoreConfig.Bind(
@@ -104,7 +108,8 @@ internal static partial class Il2CppInteropManager
 
     private static readonly ConfigEntry<string> GlobalMetadataPath = ConfigFile.CoreConfig.Bind(
      "IL2CPP", "GlobalMetadataPath",
-     "{GameDataPath}/il2cpp_data/Metadata/global-metadata.dat",
+     IsIOS ? "{GameDataPath}/Managed/Metadata/global-metadata.dat"
+           : "{GameDataPath}/il2cpp_data/Metadata/global-metadata.dat",
      new StringBuilder()
          .AppendLine("The path to the IL2CPP metadata file.")
          .AppendLine("Supports the following placeholders:")
@@ -119,9 +124,11 @@ internal static partial class Il2CppInteropManager
 
     private static bool initialized;
 
-    public static string GameAssemblyPath => Environment.GetEnvironmentVariable("BEPINEX_GAME_ASSEMBLY_PATH") ??
-                                             Path.Combine(Paths.GameRootPath,
-                                                          "GameAssembly." + PlatformHelper.LibrarySuffix);
+    public static string GameAssemblyPath => IsIOS
+                                                 ? IOSNative.UnityFrameworkPath
+                                                 : Environment.GetEnvironmentVariable("BEPINEX_GAME_ASSEMBLY_PATH") ??
+                                                   Path.Combine(Paths.GameRootPath,
+                                                                "GameAssembly." + PlatformHelper.LibrarySuffix);
 
     private static string HashPath => Path.Combine(IL2CPPInteropAssemblyPath, "assembly-hash.txt");
 

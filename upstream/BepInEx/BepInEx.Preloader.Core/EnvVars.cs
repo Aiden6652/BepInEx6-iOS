@@ -35,6 +35,25 @@ public static class EnvVars
     /// </summary>
     public static string DOORSTOP_MONO_LIB_PATH { get; private set; }
 
+    /// <summary>
+    ///     Populated natively by the iOS doorstop entrypoint (no environment variables needed).
+    /// </summary>
+    internal static void SetIOS(string appBundle, string unityFramework, string coreDir)
+    {
+        var bepinRoot = Path.GetDirectoryName(coreDir);
+        DOORSTOP_INVOKE_DLL_PATH = Path.Combine(coreDir, "BepInEx.Unity.IL2CPP.dll");
+        DOORSTOP_PROCESS_PATH = appBundle;
+        DOORSTOP_MANAGED_FOLDER_DIR = coreDir;
+        DOORSTOP_MONO_LIB_PATH = unityFramework;
+        DOORSTOP_DLL_SEARCH_DIRS = new[]
+        {
+            coreDir,
+            Path.Combine(bepinRoot, "plugins"),
+            Path.Combine(bepinRoot, "patchers"),
+            Path.Combine(bepinRoot, "interop"),
+        };
+    }
+
     internal static void LoadVars()
     {
         DOORSTOP_INVOKE_DLL_PATH = Environment.GetEnvironmentVariable("DOORSTOP_INVOKE_DLL_PATH");

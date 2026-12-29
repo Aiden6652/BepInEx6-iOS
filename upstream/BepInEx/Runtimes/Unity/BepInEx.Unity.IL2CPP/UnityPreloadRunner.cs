@@ -19,10 +19,12 @@ internal static class UnityPreloaderRunner
                                 EnvVars.DOORSTOP_DLL_SEARCH_DIRS);
 
         // Cecil 0.11 requires one to manually set up list of trusted assemblies for assembly resolving
-        // The main BCL path
-        AppDomain.CurrentDomain.AddCecilPlatformAssemblies(Paths.ManagedPath);
-        // The parent path -> .NET has some extra managed DLLs in there
-        AppDomain.CurrentDomain.AddCecilPlatformAssemblies(Path.GetDirectoryName(Paths.ManagedPath));
+        // On iOS the pure-IL .NET 8 BCL lives in Documents/BepInEx/core (Paths.ManagedPath).
+        if (!string.IsNullOrEmpty(Paths.ManagedPath) && Directory.Exists(Paths.ManagedPath))
+            AppDomain.CurrentDomain.AddCecilPlatformAssemblies(Paths.ManagedPath);
+        var managedParent = Paths.ManagedPath != null ? Path.GetDirectoryName(Paths.ManagedPath) : null;
+        if (!string.IsNullOrEmpty(managedParent) && Directory.Exists(managedParent))
+            AppDomain.CurrentDomain.AddCecilPlatformAssemblies(managedParent);
 
         AppDomain.CurrentDomain.AssemblyResolve += LocalResolve;
 

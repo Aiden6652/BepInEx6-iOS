@@ -21,20 +21,33 @@ internal static class Entrypoint
         // We set it to the current directory first as a fallback, but try to use the same location as the .exe file.
         var silentExceptionLog = Environment.GetEnvironmentVariable("BEPINEX_PRELOADER_LOG") ??
                                  $"preloader_{DateTime.Now:yyyyMMdd_HHmmss_fff}.log";
+        var isIOS = IOSNative.IsIOS;
         Mutex mutex = null;
 
         try
         {
             EnvVars.LoadVars();
 
+            var logDir = Path.GetDirectoryName(EnvVars.DOORSTOP_PROCESS_PATH);
+            if (isIOS)
+            {
+                // iOS app bundle is read-only; preloader exceptions go to Documents/BepInEx.
+                logDir = Path.Combine(Environment.GetEnvironmentVariable("HOME") ?? "/var/mobile",
+                                      "Documents", "BepInEx");
+                Directory.CreateDirectory(logDir);
+            }
+
             silentExceptionLog =
-                Path.Combine(Path.GetDirectoryName(EnvVars.DOORSTOP_PROCESS_PATH), silentExceptionLog);
+                !string.IsNullOrEmpty(logDir) ? Path.Combine(logDir, silentExceptionLog) : silentExceptionLog;
 
-            var mutexId = Utility.HashStrings(Process.GetCurrentProcess().ProcessName, EnvVars.DOORSTOP_PROCESS_PATH,
-                                              typeof(Entrypoint).FullName);
+            if (!isIOS)
+            {
+                var mutexId = Utility.HashStrings(Process.GetCurrentProcess().ProcessName, EnvVars.DOORSTOP_PROCESS_PATH,
+                                                  typeof(Entrypoint).FullName);
 
-            mutex = new Mutex(false, $"Global\\{mutexId}");
-            mutex.WaitOne();
+                mutex = new Mutex(false, $"Global\\{mutexId}");
+                mutex.WaitOne();
+            }
 
             UnityPreloaderRunner.PreloaderMain();
         }
@@ -44,15 +57,15 @@ internal static class Entrypoint
 
             try
             {
-                if (PlatformHelper.Is(Platform.Windows))
+                if (!isIOS && PlatformHelper.Is(Platform.Windows))
                 {
                     MessageBox.Show("Failed to start BepInEx", "BepInEx");
                 }
-                else if (NotifySend.IsSupported)
+                else if (!isIOS && NotifySend.IsSupported)
                 {
                     NotifySend.Send("Failed to start BepInEx", "Check logs for details");
                 }
-                else if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("BEPINEX_FAIL_FAST")))
+                else if (isIOS || string.IsNullOrEmpty(Environment.GetEnvironmentVariable("BEPINEX_FAIL_FAST")))
                 {
                     // Don't exit the game if we have no way of signaling to the user that a crash happened
                     return;

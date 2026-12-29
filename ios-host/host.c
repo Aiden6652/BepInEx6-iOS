@@ -1,14 +1,15 @@
 // BepInEx6-iOS — native MonoVM host
 //
-// Boot chain (no compatibility layer, no managed modifications):
+// Boot chain (source-level iOS native port of BepInEx 6, no compatibility layer):
 //   injected libBepInEx6IOS.dylib
 //     -> constructor: async dispatch to main queue (never init Mono inside dyld)
 //     -> wait for debug JIT (CS_DEBUGGED / P_TRACED)
 //     -> MonoVM embedded in this dylib (MAP_JIT + pure JIT, .NET 8 BCL)
+//     -> Dobby iOS execute-only flip linked in (vm_read + anonymous page + vm_write), no brk
 //     -> set standard Doorstop environment variables
 //     -> load BepInEx/core/BepInEx.Unity.IL2CPP.dll
-//     -> invoke Doorstop.Entrypoint.Start()
-//     -> upstream BepInEx 6 runs its entire chain untouched
+//     -> invoke BepInEx.Unity.IL2CPP.IOSDoorstop.Start()
+//     -> upstream BepInEx 6 chain runs on iOS with PC mods unchanged
 //
 // Build: ios-host/build-ios.sh (iPhoneOS arm64)
 
@@ -184,6 +185,11 @@ static void setup_dllmaps(const char *self, const char *unity_framework) {
     }
     hlog("dllmap: 5 libSystem.* shims -> self");
 
+    // [DllImport("dobby")] from BepInEx.Unity.IL2CPP.Hook.Dobby resolves to the
+    // statically linked iOS arm64 Dobby + DobbyPrepare/Commit/Destroy bridge.
+    mono_dllmap_insert(NULL, "dobby", NULL, self, NULL);
+    hlog("dllmap: dobby -> self");
+
     if (unity_framework[0]) {
         static const char *aliases[] = {
             "GameAssembly", "GameAssembly.dll", "GameAssembly.dylib",
@@ -201,27 +207,25 @@ static void boot(void) {
     const char *home = getenv("HOME");
     if (!home) home = "/var/mobile";
 
-    // DOORSTOP_PROCESS_PATH is a synthetic file under the writable root so that
-    // upstream Paths.SetExecutablePath() resolves GameRootPath/BepInExRootPath there.
-    snprintf(homepage, sizeof(homepage), "%s/Documents/BepInEx6Host", home);
+    // Writable BepInEx root under Documents; Paths.cs / IOSDoorstop.cs map the
+    // same layout in managed source (no Doorstop env-var indirection).
+    snprintf(homepage, sizeof(homepage), "%s/Documents/BepInEx", home);
     char root[1024], core[1024], cfgdir[1024], plugins[1024], patchers[1024];
-    char interop[1024], cache[1024], gamedata[1024], proc[1024], invoke[1024];
+    char interop[1024], cache[1024], invoke[1024];
     char cfgfile[1024], self[1024], fw[1024], bundle_core[1024];
 
-    snprintf(core,     sizeof(core),     "%s/BepInEx/core", homepage);
-    snprintf(cfgdir,   sizeof(cfgdir),   "%s/BepInEx/config", homepage);
-    snprintf(plugins,  sizeof(plugins),  "%s/BepInEx/plugins", homepage);
-    snprintf(patchers, sizeof(patchers), "%s/BepInEx/patchers", homepage);
-    snprintf(interop,  sizeof(interop),  "%s/BepInEx/interop", homepage);
-    snprintf(cache,    sizeof(cache),    "%s/BepInEx/cache", homepage);
-    snprintf(gamedata, sizeof(gamedata), "%s/BepInEx6Host_Data", homepage);
-    snprintf(proc,     sizeof(proc),     "%s/BepInEx6Host", homepage);
+    snprintf(core,     sizeof(core),     "%s/core", homepage);
+    snprintf(cfgdir,   sizeof(cfgdir),   "%s/config", homepage);
+    snprintf(plugins,  sizeof(plugins),  "%s/plugins", homepage);
+    snprintf(patchers, sizeof(patchers), "%s/patchers", homepage);
+    snprintf(interop,  sizeof(interop),  "%s/interop", homepage);
+    snprintf(cache,    sizeof(cache),    "%s/cache", homepage);
     snprintf(invoke,   sizeof(invoke),   "%s/BepInEx.Unity.IL2CPP.dll", core);
     snprintf(cfgfile,  sizeof(cfgfile),  "%s/BepInEx.cfg", cfgdir);
     snprintf(g_logpath, sizeof(g_logpath), "%s/BepInEx6-iOS-host.log", homepage);
 
     mkdirs(core); mkdirs(cfgdir); mkdirs(plugins);
-    mkdirs(patchers); mkdirs(interop); mkdirs(cache); mkdirs(gamedata);
+    mkdirs(patchers); mkdirs(interop); mkdirs(cache);
 
     hlog("BepInEx6-iOS host starting, pid=%d", getpid());
     self_path(self, sizeof(self));
@@ -260,18 +264,12 @@ static void boot(void) {
         }
     }
 
-    // Standard Doorstop environment variables consumed by upstream BepInEx 6 as-is.
-    setenv("DOORSTOP_INVOKE_DLL_PATH", invoke, 1);
-    setenv("DOORSTOP_PROCESS_PATH", proc, 1);
-    setenv("DOORSTOP_MANAGED_FOLDER_DIR", core, 1);
-    setenv("DOORSTOP_MONO_LIB_PATH", self, 1);
+    // Mono assembly resolver search path (Mono runtime requirement, not Doorstop vars).
     char search[2048];
     snprintf(search, sizeof(search), "%s:%s:%s:%s", core, plugins, patchers, interop);
-    setenv("DOORSTOP_DLL_SEARCH_DIRS", search, 1);
     setenv("MONO_PATH", search, 1);
-    if (fw[0]) setenv("BEPINEX_GAME_ASSEMBLY_PATH", fw, 1);
 
-    hlog("DOORSTOP_INVOKE_DLL_PATH=%s", invoke);
+    hlog("invoke=%s", invoke);
     hlog("MONO_PATH=%s", search);
 
     wait_for_debug_jit();
@@ -291,19 +289,19 @@ static void boot(void) {
     MonoAssembly *asm = mono_domain_assembly_open(domain, invoke);
     if (!asm) { hlog("FATAL: cannot open %s", invoke); return; }
     MonoImage *img = mono_assembly_get_image(asm);
-    MonoClass *klass = mono_class_from_name(img, "Doorstop", "Entrypoint");
-    if (!klass) { hlog("FATAL: Doorstop.Entrypoint not found"); return; }
+    MonoClass *klass = mono_class_from_name(img, "BepInEx.Unity.IL2CPP", "IOSDoorstop");
+    if (!klass) { hlog("FATAL: IOSDoorstop not found"); return; }
     MonoMethod *start = mono_class_get_method_from_name(klass, "Start", 0);
-    if (!start) { hlog("FATAL: Doorstop.Entrypoint.Start() not found"); return; }
+    if (!start) { hlog("FATAL: IOSDoorstop.Start() not found"); return; }
 
     MonoObject *exc = NULL;
     mono_runtime_invoke(start, NULL, NULL, &exc);
     if (exc) {
         MonoObject *str = mono_object_to_string(exc, NULL);
-        hlog("Doorstop.Entrypoint.Start() threw: %s",
+        hlog("IOSDoorstop.Start() threw: %s",
              str ? mono_string_to_utf8((MonoString *)str) : "(unknown exception)");
     } else {
-        hlog("Doorstop.Entrypoint.Start() returned (BepInEx 6 chain active)");
+        hlog("IOSDoorstop.Start() returned (BepInEx 6 chain active)");
     }
     // Keep the Mono domain alive for plugins.
 }

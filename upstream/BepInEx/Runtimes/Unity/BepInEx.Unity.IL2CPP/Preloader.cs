@@ -98,7 +98,11 @@ public static class Preloader
     {
         if (libraryName == "GameAssembly")
         {
-            return NativeLibrary.Load(Il2CppInteropManager.GameAssemblyPath, assembly, searchPath);
+            // iOS native port: Unity's IL2CPP runtime is exported by UnityFramework,
+            // not GameAssembly.dll.
+            return IOSNative.IsIOS
+                       ? IOSNative.LoadUnityFramework()
+                       : NativeLibrary.Load(Il2CppInteropManager.GameAssemblyPath, assembly, searchPath);
         }
 
         return IntPtr.Zero;

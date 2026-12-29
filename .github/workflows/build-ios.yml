@@ -11,7 +11,7 @@ concurrency:
 
 jobs:
   managed-chain:
-    name: '1/2 Build upstream BepInEx 6 managed chain'
+    name: '1/2 Build BepInEx 6 managed chain (iOS native branch)'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
