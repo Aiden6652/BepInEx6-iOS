@@ -124,7 +124,7 @@ echo "Dobby ready: $DOBBY_A_CLEAN ($MEMBERS members)"
 # ---------------------------------------------------------------------------
 # 4. Compile the native host dylib
 # ---------------------------------------------------------------------------
-printf '*\n_SystemNative_*\n_GlobalizationNative_*\n_DobbyHook\n_DobbyPrepare\n_DobbyCommit\n_DobbyDestroy\n' > "$OUT/export_list.txt"
+printf '*\n' > "$OUT/export_list.txt"
 
 # shellcheck disable=SC2206
 FORCE_ARGS=()
@@ -147,10 +147,11 @@ echo "compiling ios-host/host.c -> libBepInEx6IOS.dylib"
     -lSystem -lc++ -lresolv -lz -liconv \
     -o "$OUT/libBepInEx6IOS.dylib"
 
-# Verify critical exports are present in the final dylib.
+# Verify critical exports are present in the final dylib (macOS nm -U = defined only).
+nm -gU "$OUT/libBepInEx6IOS.dylib" | grep ' T _' | head -20 || true
 for sym in _mono_jit_init_version _mono_dllmap_insert _SystemNative_GetEnv \
            _DobbyHook _DobbyPrepare _DobbyCommit _DobbyDestroy; do
-    if ! nm -g "$OUT/libBepInEx6IOS.dylib" | grep -qE " T $sym\$"; then
+    if ! nm -gU "$OUT/libBepInEx6IOS.dylib" | grep -qE " T $sym\$"; then
         echo "FATAL: required symbol $sym missing from libBepInEx6IOS.dylib" >&2
         exit 1
     fi
