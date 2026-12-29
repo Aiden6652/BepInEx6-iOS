@@ -25,13 +25,26 @@
 #include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <sys/proc.h>
-#include <sys/codesign.h>
-#include <sys/mman.h>
 #include <mach-o/dyld.h>
 #include <mach/mach.h>
 #include <dispatch/dispatch.h>
 #include <os/log.h>
 #include <signal.h>
+
+// iOS SDK strips <sys/codesign.h>; csops is exported by libSystem.
+extern int csops(int pid, unsigned int ops, void *useraddr, unsigned long usersize);
+#ifndef CS_OPS_STATUS
+#define CS_OPS_STATUS 0
+#endif
+#ifndef CS_DEBUGGED
+#define CS_DEBUGGED 0x10000000
+#endif
+#ifndef CS_HARD
+#define CS_HARD 0x00000100
+#endif
+#ifndef CS_KILL
+#define CS_KILL 0x00000200
+#endif
 
 #include <mono/jit/jit.h>
 #include <mono/metadata/assembly.h>

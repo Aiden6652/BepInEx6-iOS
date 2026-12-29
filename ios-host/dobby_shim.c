@@ -7,12 +7,12 @@
  *   DobbyDestroy(original)                       -> no-op (process lifetime)
  *
  * iOS execute-only (__TEXT_EXEC / APRR) support is fixed at the Dobby source
- * level by dobby/patches/*.patched (rebuild_dobby_ios.sh), not here:
+ * level by the patches under dobby/patches (rebuild_dobby_ios.sh), not here:
  *   - InstructionRelocationARM64.cc: vm_read for source instruction fetch
  *   - InterceptRouting.cpp:          vm_read for original prologue save
  *   - code-patch-tool-darwin.cc:     vm_read pages, R200 signed->anonymous
  *                                    page conversion, R216 self-write split,
- *                                    R214 batched brk fallback
+ *                                    R213 vm_write read-back verify (no brk)
  *
  * This shim only adapts the API shape; it never touches page protections.
  */
