@@ -144,7 +144,7 @@ echo "compiling ios-host/host.c -> libBepInEx6IOS.dylib"
     "${FORCE_ARGS[@]}" \
     -Wl,-force_load,"$DOBBY_A_CLEAN" \
     -framework Foundation -framework CoreFoundation -framework Security \
-    -lSystem -lresolv -lz -liconv \
+    -lSystem -lc++ -lresolv -lz -liconv \
     -o "$OUT/libBepInEx6IOS.dylib"
 
 # Verify critical exports are present in the final dylib.
