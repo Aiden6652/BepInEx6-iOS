@@ -50,7 +50,7 @@ extern kern_return_t mach_vm_region_recurse(vm_map_t target_task,
                                             mach_msg_type_number_t *infoCnt);
 #ifndef VM_REGION_SUBMAP_INFO_COUNT_64
 #define VM_REGION_SUBMAP_INFO_COUNT_64 \
-    ((mach_msg_type_number_t)(sizeof(vm_region_submap_info_64) / sizeof(natural_t)))
+    ((mach_msg_type_number_t)(sizeof(struct vm_region_submap_info_64) / sizeof(natural_t)))
 #endif
 
 #ifndef CS_DEBUGGED
@@ -161,7 +161,7 @@ static void jit_fault_handler(int sig) {
 }
 
 static int page_prot_status(void *p, vm_prot_t *cur, vm_prot_t *maxprot) {
-    vm_region_submap_info_64 info;
+    struct vm_region_submap_info_64 info;
     mach_msg_type_number_t cnt = VM_REGION_SUBMAP_INFO_COUNT_64;
     mach_vm_address_t a = (mach_vm_address_t)(uintptr_t)p;
     mach_vm_size_t sz = 0;
@@ -441,7 +441,7 @@ static void boot(void) {
     MonoObject *exc = NULL;
     mono_runtime_invoke(start, NULL, NULL, &exc);
     if (exc) {
-        MonoObject *str = mono_object_to_string(exc, NULL);
+        MonoString *str = mono_object_to_string(exc, NULL);
         hlog("IOSDoorstop.Start() threw: %s",
              str ? mono_string_to_utf8((MonoString *)str) : "(unknown exception)");
     } else {

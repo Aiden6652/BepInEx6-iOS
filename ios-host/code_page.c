@@ -30,16 +30,24 @@
 
 #ifndef VM_REGION_SUBMAP_INFO_COUNT_64
 #define VM_REGION_SUBMAP_INFO_COUNT_64 \
-    ((mach_msg_type_number_t)(sizeof(vm_region_submap_info_64) / sizeof(natural_t)))
+    ((mach_msg_type_number_t)(sizeof(struct vm_region_submap_info_64) / sizeof(natural_t)))
 #endif
 
-/* iOS SDK omits mach_vm.h in some toolchains; declare the two entry points we need. */
+__attribute__((visibility("default")))
+void BepInEx6IOS_FlushICache(void *addr, int size);
+
+/* iOS SDK omits mach_vm.h in some toolchains; declare the entry points we need. */
 extern kern_return_t mach_vm_region_recurse(vm_map_t target_task,
                                             mach_vm_address_t *address,
                                             mach_vm_size_t *size,
                                             natural_t *nesting_depth,
                                             vm_region_recurse_info_t info,
                                             mach_msg_type_number_t *infoCnt);
+extern kern_return_t mach_vm_protect(vm_map_t target_task,
+                                     mach_vm_address_t address,
+                                     mach_vm_size_t size,
+                                     boolean_t set_maximum,
+                                     vm_prot_t new_protection);
 extern kern_return_t mach_vm_map(vm_map_t target_task,
                                  mach_vm_address_t *initial_address,
                                  mach_vm_size_t size,
@@ -99,15 +107,15 @@ static void code_freeze_end(code_freeze_t *f) {
 __attribute__((visibility("default")))
 int BepInEx6IOS_ReadCode(void *src, uint8_t *dst, int size) {
     if (size <= 0) return 0;
-    mach_msg_type_number_t out = 0;
+    vm_size_t out = 0;
     kern_return_t kr = vm_read_overwrite(mach_task_self(),
                                         (vm_address_t)(uintptr_t)src,
                                         (vm_size_t)size,
                                         (vm_address_t)(uintptr_t)dst,
                                         &out);
-    if (kr != KERN_SUCCESS || out != (mach_msg_type_number_t)size) {
-        fprintf(stderr, "[BepInEx6-iOS] ReadCode FAILED %p size=%d kr=%d out=%u\n",
-                src, size, (int)kr, (unsigned)out);
+    if (kr != KERN_SUCCESS || out != (vm_size_t)size) {
+        fprintf(stderr, "[BepInEx6-iOS] ReadCode FAILED %p size=%d kr=%d out=%lu\n",
+                src, size, (int)kr, (unsigned long)out);
         return -1;
     }
     return 0;
@@ -115,7 +123,7 @@ int BepInEx6IOS_ReadCode(void *src, uint8_t *dst, int size) {
 
 /* Returns 0 if [page, page+pagesize) is writable at the moment. */
 static int page_info(void *page, vm_prot_t *cur, vm_prot_t *maxprot) {
-    vm_region_submap_info_64 info;
+    struct vm_region_submap_info_64 info;
     mach_msg_type_number_t cnt = VM_REGION_SUBMAP_INFO_COUNT_64;
     mach_vm_address_t a = (mach_vm_address_t)(uintptr_t)page;
     mach_vm_size_t sz = 0;
