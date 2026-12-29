@@ -6,12 +6,10 @@ namespace MonoMod.RuntimeDetour.Platforms {
 #if !MONOMOD_INTERNAL
     public
 #endif
-    /// <summary>
-    ///     iOS ARM64 native detour backend. Signed __TEXT_EXEC code pages are APRR
-    ///     execute-only: CPU loads fault and mprotect(RWX) on a file-backed signed
-    ///     page is rejected. All source reads go through vm_read, and all writes go
-    ///     through the host's R200 signed-to-anonymous page conversion (no brk).
-    /// </summary>
+    // iOS ARM64 native detour backend. Signed __TEXT_EXEC code pages are APRR
+    // execute-only: CPU loads fault and mprotect(RWX) on a file-backed signed
+    // page is rejected. All source reads go through vm_read, and all writes go
+    // through the host's R200 signed-to-anonymous page conversion (no brk).
     unsafe class DetourNativeIOSPlatform : IDetourNativePlatform {
         private readonly DetourNativeARMPlatform Inner;
         private const int AArch64DetourSize = 4 + 4 + 8;

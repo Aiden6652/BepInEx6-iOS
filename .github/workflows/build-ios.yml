@@ -26,6 +26,7 @@ jobs:
         run: |
           mkdir -p managed-dist
           for d in \
+            upstream/BepInEx/bin/Unity.IL2CPP \
             upstream/BepInEx/Runtimes/Unity/BepInEx.Unity.IL2CPP/bin/Unity.IL2CPP; do
             cp -n "$d"/*.dll managed-dist/ 2>/dev/null || true
           done
