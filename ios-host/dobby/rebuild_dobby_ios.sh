@@ -59,7 +59,7 @@ INCS=""
 for d in "${INC[@]}"; do INCS="$INCS -I$d"; done
 
 # 4. 编译参数（对齐 Dobby cmake/compiler_and_linker.cmake Release）
-CFLAGS="-arch arm64 -isysroot $SDK -std=c++17 -O3 \
+CFLAGS="-arch arm64 -isysroot $SDK -miphoneos-version-min=13.0 -std=c++17 -O3 \
  -fvisibility=hidden -fPIC -fno-stack-check -fno-stack-protector \
  -fno-exceptions -fno-rtti -fno-common -fno-zero-initialized-in-bss \
  -DBUILD_WITH_TRAMPOLINE_ASM -DDOBBY_LOGGING_DISABLE"

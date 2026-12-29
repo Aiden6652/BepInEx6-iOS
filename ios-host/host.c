@@ -218,7 +218,17 @@ static void setup_dllmaps(const char *self, const char *unity_framework) {
         name[L - 6] = '\0';
         mono_dllmap_insert(NULL, name, NULL, self, NULL);
     }
-    hlog("dllmap: 5 libSystem.* shims -> self");
+    hlog("dllmap: 4 libSystem.* shims -> self");
+
+    // Net.Security.Native needs GSS (absent on iOS); use the official iOS dylib.
+    char self_dir[1024], sec_path[1024];
+    snprintf(self_dir, sizeof(self_dir), "%s", self);
+    char *slash = strrchr(self_dir, '/');
+    if (slash) *slash = '\0';
+    snprintf(sec_path, sizeof(sec_path), "%s/native/libSystem.Net.Security.Native.dylib", self_dir);
+    if (file_exists(sec_path))
+        mono_dllmap_insert(NULL, "libSystem.Net.Security.Native", NULL, sec_path, NULL);
+    hlog("dllmap: libSystem.Net.Security.Native -> %s", file_exists(sec_path) ? sec_path : "(unavailable)");
 
     // [DllImport("dobby")] from BepInEx.Unity.IL2CPP.Hook.Dobby resolves to the
     // statically linked iOS arm64 Dobby + DobbyPrepare/Commit/Destroy bridge.

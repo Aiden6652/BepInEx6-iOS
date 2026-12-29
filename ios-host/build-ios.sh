@@ -71,6 +71,7 @@ while IFS= read -r line; do
     case "$base" in
         libmono-component-debugger-static.a) continue ;;          # debugger is unused on iOS
         libmono-component-marshal-ilgen-stub-static.a) continue ;; # pure JIT needs full ilgen
+        libSystem.Net.Security.Native.a) continue ;; # needs GSS (absent on iOS); official dylib used instead
         libSystem.*.a) FORCE_LOAD+=("$line"); continue ;;
         libicu*.a) FORCE_LOAD+=("$line"); continue ;;
     esac
@@ -142,7 +143,7 @@ echo "compiling ios-host/host.c -> libBepInEx6IOS.dylib"
     "${LIBS[@]}" \
     "${FORCE_ARGS[@]}" \
     -Wl,-force_load,"$DOBBY_A_CLEAN" \
-    -framework Foundation -framework CoreFoundation -framework Security -framework GSS \
+    -framework Foundation -framework CoreFoundation -framework Security \
     -lSystem -lresolv -lz -liconv \
     -o "$OUT/libBepInEx6IOS.dylib"
 
