@@ -1,0 +1,317 @@
+// BepInEx6-iOS — native MonoVM host
+//
+// Boot chain (no compatibility layer, no managed modifications):
+//   injected libBepInEx6IOS.dylib
+//     -> constructor: async dispatch to main queue (never init Mono inside dyld)
+//     -> wait for debug JIT (CS_DEBUGGED / P_TRACED)
+//     -> MonoVM embedded in this dylib (MAP_JIT + pure JIT, .NET 8 BCL)
+//     -> set standard Doorstop environment variables
+//     -> load BepInEx/core/BepInEx.Unity.IL2CPP.dll
+//     -> invoke Doorstop.Entrypoint.Start()
+//     -> upstream BepInEx 6 runs its entire chain untouched
+//
+// Build: ios-host/build-ios.sh (iPhoneOS arm64)
+
+#define _GNU_SOURCE
+#include <stdio.h>
+#include <stdarg.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <errno.h>
+#include <sys/stat.h>
+#include <sys/sysctl.h>
+#include <sys/proc.h>
+#include <sys/codesign.h>
+#include <sys/mman.h>
+#include <mach-o/dyld.h>
+#include <mach/mach.h>
+#include <dispatch/dispatch.h>
+#include <os/log.h>
+#include <signal.h>
+
+#include <mono/jit/jit.h>
+#include <mono/metadata/assembly.h>
+#include <mono/metadata/appdomain.h>
+#include <mono/metadata/class.h>
+#include <mono/metadata/image.h>
+#include <mono/metadata/object.h>
+#include <mono/metadata/mono-config.h>
+
+extern void mono_jit_set_aot_only(int aot_only);
+extern void mono_setmmapjit(int flag);
+extern void mono_dllmap_insert(MonoAssembly *assembly, const char *coll, const char *path,
+                               const char *dll, const char *func);
+
+#ifndef CS_DEBUGGED
+#define CS_DEBUGGED 0x40000000
+#endif
+#ifndef P_TRACED
+#define P_TRACED 0x00000800
+#endif
+
+static os_log_t g_log;
+static char g_logpath[1024];
+
+static void hlog(const char *fmt, ...) {
+    char buf[2048];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+
+    printf("[BepInEx6-iOS] %s\n", buf);
+    fflush(stdout);
+    if (g_log) os_log(g_log, "%{public}s", buf);
+
+    if (g_logpath[0]) {
+        FILE *f = fopen(g_logpath, "a");
+        if (f) {
+            fprintf(f, "%s\n", buf);
+            fclose(f);
+        }
+    }
+}
+
+static void mkdirs(const char *path) {
+    char tmp[1024];
+    size_t len = strlen(path);
+    if (len >= sizeof(tmp)) return;
+    memcpy(tmp, path, len + 1);
+    for (char *p = tmp + 1; *p; p++) {
+        if (*p == '/') {
+            *p = '\0';
+            mkdir(tmp, 0755);
+            *p = '/';
+        }
+    }
+    mkdir(tmp, 0755);
+}
+
+static int file_exists(const char *path) {
+    struct stat st;
+    return stat(path, &st) == 0;
+}
+
+// Detect the debugger-attached JIT entitlement granted by StikDebug / debugserver.
+static int debug_jit_ready(void) {
+    int csflags = 0;
+    if (csops(getpid(), CS_OPS_STATUS, &csflags, sizeof(csflags)) == 0 && (csflags & CS_DEBUGGED))
+        return 1;
+    struct kinfo_proc info;
+    memset(&info, 0, sizeof(info));
+    size_t len = sizeof(info);
+    int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid() };
+    if (sysctl(mib, 4, &info, &len, NULL, 0) == 0 && len > 0)
+        return (info.kp_proc.p_flag & P_TRACED) ? 1 : 0;
+    return 0;
+}
+
+static int wait_for_debug_jit(void) {
+    const char *env = getenv("BEPINEX6_JIT_WAIT_MS");
+    long timeout_ms = env ? strtol(env, NULL, 10) : 2000;
+    if (timeout_ms < 0) timeout_ms = 0;
+    for (long waited = 0; waited <= timeout_ms; waited += 100) {
+        if (debug_jit_ready()) {
+            hlog("debug JIT ready (CS_DEBUGGED/P_TRACED) after %ldms", waited);
+            return 1;
+        }
+        usleep(100000);
+    }
+    hlog("WARNING: no debugger JIT detected after %ldms; MonoVM will still attempt MAP_JIT", timeout_ms);
+    return 0;
+}
+
+// Locate UnityFramework.framework/UnityFramework in the host app bundle.
+static int find_unity_framework(char *out, size_t cap) {
+    const char *override = getenv("BEPINEX6_IOS_UNITY_FRAMEWORK");
+    if (override && file_exists(override)) {
+        snprintf(out, cap, "%s", override);
+        return 1;
+    }
+
+    char exe[1024];
+    uint32_t exe_len = sizeof(exe);
+    if (_NSGetExecutablePath(exe, &exe_len) != 0) return 0;
+    char *slash = strrchr(exe, '/');
+    if (!slash) return 0;
+    *slash = '\0';
+
+    snprintf(out, cap, "%s/Frameworks/UnityFramework.framework/UnityFramework", exe);
+    if (file_exists(out)) return 1;
+    snprintf(out, cap, "%s/UnityFramework.framework/UnityFramework", exe);
+    if (file_exists(out)) return 1;
+    return 0;
+}
+
+static void self_path(char *out, size_t cap) {
+    Dl_info info;
+    if (dladdr((void *)&hlog, &info) && info.dli_fname) {
+        snprintf(out, cap, "%s", info.dli_fname);
+    } else {
+        uint32_t len = (uint32_t)cap;
+        _NSGetExecutablePath(out, &len);
+    }
+}
+
+// Copy core assemblies from the read-only app bundle into the writable Documents root.
+// Only missing files are copied; existing files are never overwritten (user config/plugins).
+static void sync_core(const char *src, const char *dst) {
+    char cmd[2048];
+    snprintf(cmd, sizeof(cmd), "cp -n '%s'/*.dll '%s'/ 2>/dev/null || true", src, dst);
+    int rc = system(cmd);
+    (void)rc;
+}
+
+static void setup_dllmaps(const char *self, const char *unity_framework) {
+    // .NET 8 CoreLib P/Invoke shims statically linked into this dylib.
+    static const char *shims[] = {
+        "libSystem.Native.dylib",
+        "libSystem.Globalization.Native.dylib",
+        "libSystem.IO.Compression.Native.dylib",
+        "libSystem.Net.Security.Native.dylib",
+        "libSystem.Security.Cryptography.Native.Apple.dylib",
+        NULL
+    };
+    for (int i = 0; shims[i]; i++) {
+        char name[256];
+        size_t L = strlen(shims[i]);
+        memcpy(name, shims[i], L - 6);
+        name[L - 6] = '\0';
+        mono_dllmap_insert(NULL, name, NULL, self, NULL);
+    }
+    hlog("dllmap: 5 libSystem.* shims -> self");
+
+    if (unity_framework[0]) {
+        static const char *aliases[] = {
+            "GameAssembly", "GameAssembly.dll", "GameAssembly.dylib",
+            "UserAssembly", "UserAssembly.dll", NULL
+        };
+        for (int i = 0; aliases[i]; i++)
+            mono_dllmap_insert(NULL, aliases[i], NULL, unity_framework, NULL);
+        hlog("dllmap: GameAssembly* -> %s", unity_framework);
+    }
+}
+
+static void boot(void) {
+    g_log = os_log_create("dev.bepinex6.ios", "host");
+    char homepage[1024];
+    const char *home = getenv("HOME");
+    if (!home) home = "/var/mobile";
+
+    // DOORSTOP_PROCESS_PATH is a synthetic file under the writable root so that
+    // upstream Paths.SetExecutablePath() resolves GameRootPath/BepInExRootPath there.
+    snprintf(homepage, sizeof(homepage), "%s/Documents/BepInEx6Host", home);
+    char root[1024], core[1024], cfgdir[1024], plugins[1024], patchers[1024];
+    char interop[1024], cache[1024], gamedata[1024], proc[1024], invoke[1024];
+    char cfgfile[1024], self[1024], fw[1024], bundle_core[1024];
+
+    snprintf(core,     sizeof(core),     "%s/BepInEx/core", homepage);
+    snprintf(cfgdir,   sizeof(cfgdir),   "%s/BepInEx/config", homepage);
+    snprintf(plugins,  sizeof(plugins),  "%s/BepInEx/plugins", homepage);
+    snprintf(patchers, sizeof(patchers), "%s/BepInEx/patchers", homepage);
+    snprintf(interop,  sizeof(interop),  "%s/BepInEx/interop", homepage);
+    snprintf(cache,    sizeof(cache),    "%s/BepInEx/cache", homepage);
+    snprintf(gamedata, sizeof(gamedata), "%s/BepInEx6Host_Data", homepage);
+    snprintf(proc,     sizeof(proc),     "%s/BepInEx6Host", homepage);
+    snprintf(invoke,   sizeof(invoke),   "%s/BepInEx.Unity.IL2CPP.dll", core);
+    snprintf(cfgfile,  sizeof(cfgfile),  "%s/BepInEx.cfg", cfgdir);
+    snprintf(g_logpath, sizeof(g_logpath), "%s/BepInEx6-iOS-host.log", homepage);
+
+    mkdirs(core); mkdirs(cfgdir); mkdirs(plugins);
+    mkdirs(patchers); mkdirs(interop); mkdirs(cache); mkdirs(gamedata);
+
+    hlog("BepInEx6-iOS host starting, pid=%d", getpid());
+    self_path(self, sizeof(self));
+    find_unity_framework(fw, sizeof(fw));
+    hlog("self=%s", self);
+    hlog("unity_framework=%s", fw[0] ? fw : "(not found)");
+    hlog("writable root=%s", homepage);
+
+    // Core assemblies live in <app>/BepInEx/core; sync them to the writable root once.
+    {
+        char exe[1024];
+        uint32_t l = sizeof(exe);
+        if (_NSGetExecutablePath(exe, &l) == 0) {
+            char *s = strrchr(exe, '/');
+            if (s) { *s = '\0'; snprintf(bundle_core, sizeof(bundle_core), "%s/BepInEx/core", exe); }
+        }
+    }
+    if (file_exists(bundle_core)) sync_core(bundle_core, core);
+    if (!file_exists(invoke)) {
+        hlog("FATAL: %s missing (deploy BepInEx/core with the IPA)", invoke);
+        return;
+    }
+
+    // Write a clean BepInEx.cfg with iOS-appropriate defaults (no network, no xref).
+    if (!file_exists(cfgfile)) {
+        FILE *f = fopen(cfgfile, "w");
+        if (f) {
+            fprintf(f,
+                "[IL2CPP]\n"
+                "UpdateInteropAssemblies = false\n"
+                "ScanMethodRefs = false\n"
+                "GlobalMetadataPath = {GameDataPath}/Managed/Metadata/global-metadata.dat\n"
+                "\n[Logging]\n"
+                "LogLevel = Info\n");
+            fclose(f);
+        }
+    }
+
+    // Standard Doorstop environment variables consumed by upstream BepInEx 6 as-is.
+    setenv("DOORSTOP_INVOKE_DLL_PATH", invoke, 1);
+    setenv("DOORSTOP_PROCESS_PATH", proc, 1);
+    setenv("DOORSTOP_MANAGED_FOLDER_DIR", core, 1);
+    setenv("DOORSTOP_MONO_LIB_PATH", self, 1);
+    char search[2048];
+    snprintf(search, sizeof(search), "%s:%s:%s:%s", core, plugins, patchers, interop);
+    setenv("DOORSTOP_DLL_SEARCH_DIRS", search, 1);
+    setenv("MONO_PATH", search, 1);
+    if (fw[0]) setenv("BEPINEX_GAME_ASSEMBLY_PATH", fw, 1);
+
+    hlog("DOORSTOP_INVOKE_DLL_PATH=%s", invoke);
+    hlog("MONO_PATH=%s", search);
+
+    wait_for_debug_jit();
+
+    // iOS enforces W^X: JIT code must be MAP_JIT, and pure-IL BCL must be JIT'd from IL.
+    mono_setmmapjit(1);
+    mono_jit_set_aot_only(0);
+    setup_dllmaps(self, fw);
+    mono_config_parse(NULL);
+
+    MonoDomain *domain = mono_jit_init_version("BepInEx6-iOS", "v4.0.30319");
+    if (!domain) { hlog("FATAL: mono_jit_init_version failed"); return; }
+    hlog("MonoVM initialized");
+
+    mono_thread_attach(domain);
+
+    MonoAssembly *asm = mono_domain_assembly_open(domain, invoke);
+    if (!asm) { hlog("FATAL: cannot open %s", invoke); return; }
+    MonoImage *img = mono_assembly_get_image(asm);
+    MonoClass *klass = mono_class_from_name(img, "Doorstop", "Entrypoint");
+    if (!klass) { hlog("FATAL: Doorstop.Entrypoint not found"); return; }
+    MonoMethod *start = mono_class_get_method_from_name(klass, "Start", 0);
+    if (!start) { hlog("FATAL: Doorstop.Entrypoint.Start() not found"); return; }
+
+    MonoObject *exc = NULL;
+    mono_runtime_invoke(start, NULL, NULL, &exc);
+    if (exc) {
+        MonoObject *str = mono_object_to_string(exc, NULL);
+        hlog("Doorstop.Entrypoint.Start() threw: %s",
+             str ? mono_string_to_utf8((MonoString *)str) : "(unknown exception)");
+    } else {
+        hlog("Doorstop.Entrypoint.Start() returned (BepInEx 6 chain active)");
+    }
+    // Keep the Mono domain alive for plugins.
+}
+
+__attribute__((constructor))
+static void on_load(void) {
+    signal(SIGSEGV, SIG_DFL);
+    // Never initialize Mono inside dyld's constructor stack (loader lock deadlock).
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{ boot(); });
+}

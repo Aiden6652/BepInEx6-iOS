@@ -1,0 +1,65 @@
+name: Build BepInEx6-iOS
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: bepinex6-ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  managed-chain:
+    name: '1/2 Build upstream BepInEx 6 managed chain'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Build BepInEx.sln (unmodified upstream)
+        run: dotnet build upstream/BepInEx/BepInEx.sln -c Release --nologo
+
+      - name: Collect managed assemblies
+        run: |
+          mkdir -p managed-dist
+          for d in \
+            upstream/BepInEx/bin/Unity.IL2CPP \
+            upstream/BepInEx/bin/Unity.Mono \
+            upstream/BepInEx/bin/NET.CoreCLR/net6.0 \
+            upstream/BepInEx/BepInEx.Core/bin/Release/netstandard2.0 \
+            upstream/BepInEx/BepInEx.Preloader.Core/bin/Release/netstandard2.0 \
+            upstream/BepInEx/Runtimes/Unity/BepInEx.Unity.Common/bin/Release/netstandard2.0; do
+            if [ -d "$d" ]; then cp -n "$d"/*.dll managed-dist/ 2>/dev/null || true; fi
+          done
+          echo "collected $(find managed-dist -name '*.dll' | wc -l) managed DLLs"
+          test -f managed-dist/BepInEx.Unity.IL2CPP.dll
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: managed-chain
+          path: managed-dist/*.dll
+          retention-days: 7
+
+  ios-host:
+    name: '2/2 Cross-compile iOS arm64 host + package'
+    needs: managed-chain
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: managed-chain
+          path: ${{ runner.temp }}/managed
+
+      - name: Build native host dylib and BepInEx core bundle
+        run: bash ios-host/build-ios.sh "${{ runner.temp }}/managed" "${{ runner.temp }}/BepInEx6-iOS"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BepInEx6-iOS
+          path: ${{ runner.temp }}/BepInEx6-iOS/
+          retention-days: 14
