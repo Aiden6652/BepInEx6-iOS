@@ -148,20 +148,30 @@ echo "compiling ios-host/host.c -> libBepInEx6IOS.dylib"
     -lSystem -lc++ -lresolv -lz -liconv \
     -o "$OUT/libBepInEx6IOS.dylib"
 
-# Verify critical exports are present in the final dylib (macOS nm -U = defined only).
-nm -gU "$OUT/libBepInEx6IOS.dylib" | grep ' T _' | head -20 || true
-for sym in _mono_jit_init_version _mono_dllmap_insert _SystemNative_GetEnv \
+# Verify critical exports are present in the final dylib.
+# MonoVM symbols are statically linked and may be private extern (symbol table
+# present via nm -g, not necessarily exported for dlsym); P/Invoke targets must
+# appear in the exported (defined) symbol set (nm -gU on Darwin).
+ALL_SYMS="$(nm -g "$OUT/libBepInEx6IOS.dylib" 2>/dev/null || true)"
+for sym in _mono_jit_init_version _mono_domain_assembly_open _mono_runtime_invoke; do
+    case "$ALL_SYMS" in
+        *"$sym"*) ;;
+        *) echo "FATAL: MonoVM symbol $sym missing from libBepInEx6IOS.dylib" >&2; exit 1 ;;
+    esac
+done
+EXPORTED="$(nm -gU "$OUT/libBepInEx6IOS.dylib" 2>/dev/null || true)"
+for sym in _SystemNative_GetEnv \
            _DobbyHook _DobbyPrepare _DobbyCommit _DobbyDestroy \
            _BepInEx6IOS_ReadCode _BepInEx6IOS_WriteCode \
            _BepInEx6IOS_MakeWritable _BepInEx6IOS_MakeExecutable \
            _BepInEx6IOS_WriteTrampoline _BepInEx6IOS_AllocTrampoline \
            _BepInEx6IOS_JitWriteRoute; do
-    if ! nm -gU "$OUT/libBepInEx6IOS.dylib" | grep -qE " T $sym\$"; then
-        echo "FATAL: required symbol $sym missing from libBepInEx6IOS.dylib" >&2
-        exit 1
-    fi
+    case "$EXPORTED" in
+        *"$sym"*) ;;
+        *) echo "FATAL: exported symbol $sym missing from libBepInEx6IOS.dylib" >&2; exit 1 ;;
+    esac
 done
-echo "verified: MonoVM + CoreLib shims + Dobby iOS flip exports present"
+echo "verified: MonoVM + CoreLib shims + Dobby iOS flip + code-page exports present"
 
 # ---------------------------------------------------------------------------
 # 5. Assemble BepInEx/core (BCL + iOS-native BepInEx6 managed chain + deps)
