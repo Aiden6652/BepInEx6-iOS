@@ -22,6 +22,7 @@
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <errno.h>
+#include <dirent.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <sys/proc.h>
@@ -52,16 +53,12 @@ extern int csops(int pid, unsigned int ops, void *useraddr, unsigned long usersi
 #include <mono/metadata/class.h>
 #include <mono/metadata/image.h>
 #include <mono/metadata/object.h>
+#include <mono/metadata/threads.h>
 #include <mono/metadata/mono-config.h>
 
 extern void mono_jit_set_aot_only(int aot_only);
 extern void mono_setmmapjit(int flag);
-extern void mono_dllmap_insert(MonoAssembly *assembly, const char *coll, const char *path,
-                               const char *dll, const char *func);
 
-#ifndef CS_DEBUGGED
-#define CS_DEBUGGED 0x40000000
-#endif
 #ifndef P_TRACED
 #define P_TRACED 0x00000800
 #endif
@@ -173,10 +170,35 @@ static void self_path(char *out, size_t cap) {
 // Copy core assemblies from the read-only app bundle into the writable Documents root.
 // Only missing files are copied; existing files are never overwritten (user config/plugins).
 static void sync_core(const char *src, const char *dst) {
-    char cmd[2048];
-    snprintf(cmd, sizeof(cmd), "cp -n '%s'/*.dll '%s'/ 2>/dev/null || true", src, dst);
-    int rc = system(cmd);
-    (void)rc;
+    DIR *d = opendir(src);
+    if (!d) return;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL) {
+        const char *name = de->d_name;
+        size_t len = strlen(name);
+        if (len < 5 || strcmp(name + len - 4, ".dll") != 0) continue;
+        char from[1024], to[1024];
+        snprintf(from, sizeof(from), "%s/%s", src, name);
+        snprintf(to, sizeof(to), "%s/%s", dst, name);
+        if (file_exists(to)) continue;
+        int in = open(from, O_RDONLY);
+        if (in < 0) continue;
+        int out = open(to, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (out < 0) { close(in); continue; }
+        char buf[16384];
+        ssize_t n;
+        while ((n = read(in, buf, sizeof(buf))) > 0) {
+            ssize_t off = 0;
+            while (off < n) {
+                ssize_t w = write(out, buf + off, (size_t)(n - off));
+                if (w <= 0) break;
+                off += w;
+            }
+        }
+        close(in);
+        close(out);
+    }
+    closedir(d);
 }
 
 static void setup_dllmaps(const char *self, const char *unity_framework) {
@@ -299,9 +321,9 @@ static void boot(void) {
 
     mono_thread_attach(domain);
 
-    MonoAssembly *asm = mono_domain_assembly_open(domain, invoke);
-    if (!asm) { hlog("FATAL: cannot open %s", invoke); return; }
-    MonoImage *img = mono_assembly_get_image(asm);
+    MonoAssembly *bepin_asm = mono_domain_assembly_open(domain, invoke);
+    if (!bepin_asm) { hlog("FATAL: cannot open %s", invoke); return; }
+    MonoImage *img = mono_assembly_get_image(bepin_asm);
     MonoClass *klass = mono_class_from_name(img, "BepInEx.Unity.IL2CPP", "IOSDoorstop");
     if (!klass) { hlog("FATAL: IOSDoorstop not found"); return; }
     MonoMethod *start = mono_class_get_method_from_name(klass, "Start", 0);
