@@ -142,7 +142,7 @@ echo "compiling ios-host/host.c -> libBepInEx6IOS.dylib"
     "${LIBS[@]}" \
     "${FORCE_ARGS[@]}" \
     -Wl,-force_load,"$DOBBY_A_CLEAN" \
-    -framework Foundation -framework CoreFoundation -framework Security \
+    -framework Foundation -framework CoreFoundation -framework Security -framework GSS \
     -lSystem -lresolv -lz -liconv \
     -o "$OUT/libBepInEx6IOS.dylib"
 
