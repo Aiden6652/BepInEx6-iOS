@@ -150,7 +150,7 @@ echo "compiling ios-host/host.c -> libBepInEx6IOS.dylib"
 # Verify critical exports are present in the final dylib.
 for sym in _mono_jit_init_version _mono_dllmap_insert _SystemNative_GetEnv \
            _DobbyHook _DobbyPrepare _DobbyCommit _DobbyDestroy; do
-    if ! nm -gU "$OUT/libBepInEx6IOS.dylib" | grep -q "$sym"; then
+    if ! nm -g "$OUT/libBepInEx6IOS.dylib" | grep -qE " T $sym\$"; then
         echo "FATAL: required symbol $sym missing from libBepInEx6IOS.dylib" >&2
         exit 1
     fi
