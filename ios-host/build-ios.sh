@@ -36,7 +36,7 @@ fetch_nupkg() {
     lower="$(printf '%s' "$id" | tr '[:upper:]' '[:lower:]')"
     dest="$CACHE/${lower}.${MONO_VERSION}.nupkg"
     if [ ! -f "$dest" ]; then
-        echo "downloading $id $MONO_VERSION ..."
+        echo "downloading $id $MONO_VERSION ..." >&2
         curl -fsSL -o "$dest" \
             "https://api.nuget.org/v3-flatcontainer/${lower}/${MONO_VERSION}/${lower}.${MONO_VERSION}.nupkg"
     fi
