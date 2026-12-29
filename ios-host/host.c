@@ -26,17 +26,33 @@
 #include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <sys/proc.h>
+#include <mach/mach.h>
+#include <mach/vm_region.h>
+#include <mach/vm_statistics.h>
 #include <mach-o/dyld.h>
 #include <mach/mach.h>
 #include <dispatch/dispatch.h>
 #include <os/log.h>
 #include <signal.h>
+#include <setjmp.h>
+#include <libkern/OSCacheControl.h>
 
 // iOS SDK strips <sys/codesign.h>; csops is exported by libSystem.
 extern int csops(int pid, unsigned int ops, void *useraddr, unsigned long usersize);
 #ifndef CS_OPS_STATUS
 #define CS_OPS_STATUS 0
 #endif
+extern kern_return_t mach_vm_region_recurse(vm_map_t target_task,
+                                            mach_vm_address_t *address,
+                                            mach_vm_size_t *size,
+                                            natural_t *nesting_depth,
+                                            vm_region_recurse_info_t info,
+                                            mach_msg_type_number_t *infoCnt);
+#ifndef VM_REGION_SUBMAP_INFO_COUNT_64
+#define VM_REGION_SUBMAP_INFO_COUNT_64 \
+    ((mach_msg_type_number_t)(sizeof(vm_region_submap_info_64) / sizeof(natural_t)))
+#endif
+
 #ifndef CS_DEBUGGED
 #define CS_DEBUGGED 0x10000000
 #endif
@@ -135,6 +151,100 @@ static int wait_for_debug_jit(void) {
     return 0;
 }
 
+// Route constants shared with code_page.c.
+#define BEPINEX6_JIT_ROUTE_E 1 /* MAP_JIT(RW) -> write -> mprotect(R-X) -> execute */
+#define BEPINEX6_JIT_ROUTE_A 2 /* MAP_JIT(R-X) -> vm_write -> execute */
+
+static sigjmp_buf g_jit_fault_jmp;
+static void jit_fault_handler(int sig) {
+    siglongjmp(g_jit_fault_jmp, 1);
+}
+
+static int page_prot_status(void *p, vm_prot_t *cur, vm_prot_t *maxprot) {
+    vm_region_submap_info_64 info;
+    mach_msg_type_number_t cnt = VM_REGION_SUBMAP_INFO_COUNT_64;
+    mach_vm_address_t a = (mach_vm_address_t)(uintptr_t)p;
+    mach_vm_size_t sz = 0;
+    natural_t depth = 0;
+    kern_return_t kr = mach_vm_region_recurse(mach_task_self(), &a, &sz, &depth,
+                                             (vm_region_recurse_info_t)&info, &cnt);
+    if (kr != KERN_SUCCESS) return -1;
+    *cur = info.protection;
+    *maxprot = info.max_protection;
+    return 0;
+}
+
+// Probe which MAP_JIT write/execute route the kernel actually permits on this
+// device/iOS version (verified approach from AUI-Mod-Loader on-device tests).
+// pthread_jit_write_protect_np is not exported on iOS; plain RWX SIGBUSes.
+static int probe_jit_write_route(void) {
+    const unsigned int ret_insn = 0xD65F03C0u; // arm64 ret
+    long ps = sysconf(_SC_PAGESIZE);
+    if (ps <= 0) ps = 16384;
+
+    struct sigaction sa, old_sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = jit_fault_handler;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGBUS, &sa, &old_sa);
+
+    int route = 0;
+
+    // Route E: MAP_JIT(RW) -> write -> mprotect(R-X) -> execute.
+    void *p = mmap(NULL, (size_t)ps, PROT_READ | PROT_WRITE,
+                   MAP_PRIVATE | MAP_ANON | MAP_JIT, -1, 0);
+    if (p != MAP_FAILED) {
+        vm_prot_t cur = 0, mx = 0;
+        if (page_prot_status(p, &cur, &mx) == 0 && (cur & VM_PROT_WRITE)) {
+            *(unsigned int *)p = ret_insn;
+            if (mprotect(p, (size_t)ps, PROT_READ | PROT_EXEC) == 0 &&
+                page_prot_status(p, &cur, &mx) == 0 && !(cur & VM_PROT_WRITE)) {
+                sys_icache_invalidate(p, (size_t)ps);
+                if (sigsetjmp(g_jit_fault_jmp, 1) == 0) {
+                    ((void (*)(void))p)();
+                    route = BEPINEX6_JIT_ROUTE_E;
+                    hlog("JIT route E OK: MAP_JIT(RW) -> mprotect(R-X)");
+                } else {
+                    hlog("JIT route E execution faulted");
+                }
+            }
+        }
+        munmap(p, (size_t)ps);
+    } else {
+        hlog("JIT route E MAP_JIT(RW) rejected errno=%d", errno);
+    }
+
+    // Route A: MAP_JIT(R-X) + vm_write (debugserver-style self write).
+    if (!route) {
+        p = mmap(NULL, (size_t)ps, PROT_READ | PROT_EXEC,
+                 MAP_PRIVATE | MAP_ANON | MAP_JIT, -1, 0);
+        if (p != MAP_FAILED) {
+            kern_return_t kr = vm_write(mach_task_self(), (vm_address_t)(uintptr_t)p,
+                                        (vm_offset_t)(uintptr_t)&ret_insn, sizeof(ret_insn));
+            if (kr == KERN_SUCCESS) {
+                sys_icache_invalidate(p, (size_t)ps);
+                if (sigsetjmp(g_jit_fault_jmp, 1) == 0) {
+                    ((void (*)(void))p)();
+                    route = BEPINEX6_JIT_ROUTE_A;
+                    hlog("JIT route A OK: MAP_JIT(R-X) + vm_write");
+                } else {
+                    hlog("JIT route A execution faulted");
+                }
+            }
+            munmap(p, (size_t)ps);
+        }
+    }
+
+    sigaction(SIGBUS, &old_sa, NULL);
+    if (!route) hlog("WARNING: no MAP_JIT write/execute route succeeded");
+    return route;
+}
+
+static int g_jit_route = 0;
+int BepInEx6IOS_JitWriteRoute(void) {
+    return g_jit_route;
+}
+
 // Locate UnityFramework.framework/UnityFramework in the host app bundle.
 static int find_unity_framework(char *out, size_t cap) {
     const char *override = getenv("BEPINEX6_IOS_UNITY_FRAMEWORK");
@@ -230,10 +340,11 @@ static void setup_dllmaps(const char *self, const char *unity_framework) {
         mono_dllmap_insert(NULL, "libSystem.Net.Security.Native", NULL, sec_path, NULL);
     hlog("dllmap: libSystem.Net.Security.Native -> %s", file_exists(sec_path) ? sec_path : "(unavailable)");
 
-    // [DllImport("dobby")] from BepInEx.Unity.IL2CPP.Hook.Dobby resolves to the
-    // statically linked iOS arm64 Dobby + DobbyPrepare/Commit/Destroy bridge.
+    // [DllImport("dobby")] and [DllImport("BepInEx6IOS")] resolve to the
+    // statically linked iOS arm64 Dobby + code-page primitives in this dylib.
     mono_dllmap_insert(NULL, "dobby", NULL, self, NULL);
-    hlog("dllmap: dobby -> self");
+    mono_dllmap_insert(NULL, "BepInEx6IOS", NULL, self, NULL);
+    hlog("dllmap: dobby + BepInEx6IOS -> self");
 
     if (unity_framework[0]) {
         static const char *aliases[] = {
@@ -257,7 +368,7 @@ static void boot(void) {
     snprintf(homepage, sizeof(homepage), "%s/Documents/BepInEx", home);
     char root[1024], core[1024], cfgdir[1024], plugins[1024], patchers[1024];
     char interop[1024], cache[1024], invoke[1024];
-    char cfgfile[1024], self[1024], fw[1024], bundle_core[1024];
+    char self[1024], fw[1024], bundle_core[1024];
 
     snprintf(core,     sizeof(core),     "%s/core", homepage);
     snprintf(cfgdir,   sizeof(cfgdir),   "%s/config", homepage);
@@ -266,7 +377,6 @@ static void boot(void) {
     snprintf(interop,  sizeof(interop),  "%s/interop", homepage);
     snprintf(cache,    sizeof(cache),    "%s/cache", homepage);
     snprintf(invoke,   sizeof(invoke),   "%s/BepInEx.Unity.IL2CPP.dll", core);
-    snprintf(cfgfile,  sizeof(cfgfile),  "%s/BepInEx.cfg", cfgdir);
     snprintf(g_logpath, sizeof(g_logpath), "%s/BepInEx6-iOS-host.log", homepage);
 
     mkdirs(core); mkdirs(cfgdir); mkdirs(plugins);
@@ -294,20 +404,8 @@ static void boot(void) {
         return;
     }
 
-    // Write a clean BepInEx.cfg with iOS-appropriate defaults (no network, no xref).
-    if (!file_exists(cfgfile)) {
-        FILE *f = fopen(cfgfile, "w");
-        if (f) {
-            fprintf(f,
-                "[IL2CPP]\n"
-                "UpdateInteropAssemblies = false\n"
-                "ScanMethodRefs = false\n"
-                "GlobalMetadataPath = {GameDataPath}/Managed/Metadata/global-metadata.dat\n"
-                "\n[Logging]\n"
-                "LogLevel = Info\n");
-            fclose(f);
-        }
-    }
+    // BepInEx.cfg defaults are defined in managed source (Il2CppInteropManager /
+    // Paths / Il2CppInteropRuntime); no host-generated config overrides.
 
     // Mono assembly resolver search path (Mono runtime requirement, not Doorstop vars).
     char search[2048];
@@ -318,6 +416,7 @@ static void boot(void) {
     hlog("MONO_PATH=%s", search);
 
     wait_for_debug_jit();
+    g_jit_route = probe_jit_write_route();
 
     // iOS enforces W^X: JIT code must be MAP_JIT, and pure-IL BCL must be JIT'd from IL.
     mono_setmmapjit(1);

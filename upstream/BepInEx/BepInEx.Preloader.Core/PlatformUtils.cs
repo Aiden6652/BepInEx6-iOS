@@ -65,7 +65,7 @@ internal static class PlatformUtils
 
         // iOS native port: embedded Mono reports MacOSX on iOS, so detect from iOS-exclusive
         // filesystem markers before any macOS-specific native call is made.
-        if (Directory.Exists("/System/Library/AccessibilityBundles"))
+        if (BepInEx.IOS.IOSPlatform.IsIOS)
             current = Platform.iOS;
         else if (current.Is(Platform.Linux) && Directory.Exists("/data") && File.Exists("/system/build.prop"))
             current = Platform.Android;

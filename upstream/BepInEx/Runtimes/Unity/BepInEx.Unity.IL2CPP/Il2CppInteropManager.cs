@@ -49,7 +49,6 @@ internal static partial class Il2CppInteropManager
     // iOS native port: Unity's IL2CPP runtime is exported by UnityFramework, not GameAssembly.dll,
     // and base libraries cannot be downloaded at runtime on a sideloaded app.
     internal static readonly bool IsIOS = IOSNative.IsIOS;
-
     private static readonly ConfigEntry<bool> UpdateInteropAssemblies =
         ConfigFile.CoreConfig.Bind("IL2CPP",
                                    "UpdateInteropAssemblies",

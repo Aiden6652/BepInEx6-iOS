@@ -19,23 +19,22 @@ jobs:
         with:
           dotnet-version: '8.0.x'
 
-      - name: Build BepInEx.sln (unmodified upstream)
-        run: dotnet build upstream/BepInEx/BepInEx.sln -c Release --nologo
+      - name: Build entire chain from source (BepInEx + HarmonyX + MonoMod + Il2CppInterop)
+        run: dotnet build upstream/BepInEx/BepInEx.sln -c Release -p:GeneratePackageOnBuild=false --nologo
 
       - name: Collect managed assemblies
         run: |
           mkdir -p managed-dist
           for d in \
-            upstream/BepInEx/bin/Unity.IL2CPP \
-            upstream/BepInEx/bin/Unity.Mono \
-            upstream/BepInEx/bin/NET.CoreCLR/net6.0 \
-            upstream/BepInEx/BepInEx.Core/bin/Release/netstandard2.0 \
-            upstream/BepInEx/BepInEx.Preloader.Core/bin/Release/netstandard2.0 \
-            upstream/BepInEx/Runtimes/Unity/BepInEx.Unity.Common/bin/Release/netstandard2.0; do
-            if [ -d "$d" ]; then cp -n "$d"/*.dll managed-dist/ 2>/dev/null || true; fi
+            upstream/BepInEx/Runtimes/Unity/BepInEx.Unity.IL2CPP/bin/Unity.IL2CPP; do
+            cp -n "$d"/*.dll managed-dist/ 2>/dev/null || true
           done
           echo "collected $(find managed-dist -name '*.dll' | wc -l) managed DLLs"
-          test -f managed-dist/BepInEx.Unity.IL2CPP.dll
+          for req in BepInEx.Unity.IL2CPP.dll 0Harmony.dll MonoMod.Utils.dll \
+                     MonoMod.RuntimeDetour.dll Il2CppInterop.Runtime.dll \
+                     Il2CppInterop.HarmonySupport.dll Il2CppInterop.Generator.dll; do
+            test -f "managed-dist/$req" || { echo "FATAL: missing $req" >&2; exit 1; }
+          done
 
       - uses: actions/upload-artifact@v4
         with:

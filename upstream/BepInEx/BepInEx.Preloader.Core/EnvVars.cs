@@ -56,6 +56,11 @@ public static class EnvVars
 
     internal static void LoadVars()
     {
+        // iOS native port: EnvVars are populated from libSystem by IOSDoorstop.SetIOS;
+        // never overwrite them with Doorstop environment variables.
+        if (BepInEx.IOS.IOSPlatform.IsIOS && DOORSTOP_INVOKE_DLL_PATH != null)
+            return;
+
         DOORSTOP_INVOKE_DLL_PATH = Environment.GetEnvironmentVariable("DOORSTOP_INVOKE_DLL_PATH");
         DOORSTOP_MANAGED_FOLDER_DIR = Environment.GetEnvironmentVariable("DOORSTOP_MANAGED_FOLDER_DIR");
         DOORSTOP_PROCESS_PATH = Environment.GetEnvironmentVariable("DOORSTOP_PROCESS_PATH");

@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Threading;
 using BepInEx;
+using BepInEx.IOS;
 using BepInEx.Preloader.Core;
 using BepInEx.Unity.IL2CPP;
 using BepInEx.Unity.IL2CPP.Utils;
@@ -21,7 +22,7 @@ internal static class Entrypoint
         // We set it to the current directory first as a fallback, but try to use the same location as the .exe file.
         var silentExceptionLog = Environment.GetEnvironmentVariable("BEPINEX_PRELOADER_LOG") ??
                                  $"preloader_{DateTime.Now:yyyyMMdd_HHmmss_fff}.log";
-        var isIOS = IOSNative.IsIOS;
+        var isIOS = IOSPlatform.IsIOS;
         Mutex mutex = null;
 
         try
@@ -32,8 +33,7 @@ internal static class Entrypoint
             if (isIOS)
             {
                 // iOS app bundle is read-only; preloader exceptions go to Documents/BepInEx.
-                logDir = Path.Combine(Environment.GetEnvironmentVariable("HOME") ?? "/var/mobile",
-                                      "Documents", "BepInEx");
+                logDir = IOSPlatform.BepInExRootPath;
                 Directory.CreateDirectory(logDir);
             }
 

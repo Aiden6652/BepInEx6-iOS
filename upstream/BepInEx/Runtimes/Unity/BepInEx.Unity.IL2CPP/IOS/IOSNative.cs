@@ -9,7 +9,7 @@ namespace BepInEx.Unity.IL2CPP;
 /// </summary>
 internal static class IOSNative
 {
-    internal static readonly bool IsIOS = Directory.Exists("/System/Library/AccessibilityBundles");
+    internal static readonly bool IsIOS = BepInEx.IOS.IOSPlatform.IsIOS;
 
     private static string s_unityFrameworkPath;
 

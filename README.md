@@ -1,8 +1,8 @@
 # BepInEx6-iOS
 
-BepInEx 6 完整加载链的 iOS (arm64) **源码级原生移植**，面向调试 JIT（StikDebug / debugserver 附加，`CS_DEBUGGED`）。PC 模组除 Il2CppInterop 外零改动。
+BepInEx 6 完整加载链的 iOS (arm64) **全量源码级原生移植**，面向调试 JIT（StikDebug / debugserver 附加，`CS_DEBUGGED`）。PC 模组（含 Il2CppInterop）零改动。
 
-与适配层方案的区别：iOS 路径映射、UnityFramework 加载、metadata 定位、execute-only 代码页 hook 全部在 clone 的 BepInEx 6 源码与 Dobby 源码上实现，不靠环境变量喂给上游。
+整条链（BepInEx、HarmonyX、MonoMod.RuntimeDetour/Utils、Il2CppInterop、Dobby、Chainloader、MonoVM 宿主）全部以源码纳入本仓库并 `ProjectReference` 联编，零链上 NuGet 二进制依赖。iOS 路径映射、UnityFramework 加载、metadata 定位、代码页翻转、ARM64 detour 全在源码层实现，不靠环境变量喂给上游，无适配/兼容层。详见 [PORTING.md](PORTING.md)。
 
 ## 启动链
 
@@ -45,11 +45,16 @@ AUI 仓库真机验证的 R110~R218 翻转方案已剥离 brk 路径后纳入 `i
 | 路径 | 说明 |
 |---|---|
 | `upstream/BepInEx/` | BepInEx 6 上游源码副本 + iOS 原生分支 |
-| `ios-host/host.c` | iOS 原生 MonoVM 宿主 |
+| `chain/HarmonyX/` | HarmonyX v2.10.2 源码 |
+| `chain/MonoMod/` | MonoMod v22.07.31.01 源码（含 Common 共享源码 + iOS detour 平台） |
+| `chain/Il2CppInterop/` | Il2CppInterop v1.6.0 源码（含 iOS DllImportResolver / dyld 定位） |
+| `chain/Dobby/` | Dobby `b0176de` 同源源码（供 iOS 重编） |
+| `ios-host/host.c` | iOS 原生 MonoVM 宿主 + JIT 路线探测 |
+| `ios-host/code_page.c` | 全链共用的 execute-only 代码页原语（vm_read / R200 翻转 / MAP_JIT） |
 | `ios-host/dobby_shim.c` | Dobby 两段式 API 桥接 |
 | `ios-host/dobby/` | iOS arm64 `libdobby.a`、源码补丁、重编脚本 |
 | `ios-host/build-ios.sh` | 下载 .NET 8 MonoVM、重编 Dobby、链接 dylib、组装 core 包 |
-| `.github/workflows/build-ios.yml` | Actions：编译托管链 + 交叉编译 iOS 宿主，产出 `BepInEx6-iOS` |
+| `.github/workflows/build-ios.yml` | Actions：全链源码联编 + 交叉编译 iOS 宿主，产出 `BepInEx6-iOS` |
 
 ## 构建
 

@@ -139,6 +139,7 @@ echo "compiling ios-host/host.c -> libBepInEx6IOS.dylib"
     -dynamiclib \
     -Wl,-exported_symbols_list,"$OUT/export_list.txt" \
     "$ROOT/host.c" \
+    "$ROOT/code_page.c" \
     "$ROOT/dobby_shim.c" \
     "${LIBS[@]}" \
     "${FORCE_ARGS[@]}" \
@@ -150,7 +151,11 @@ echo "compiling ios-host/host.c -> libBepInEx6IOS.dylib"
 # Verify critical exports are present in the final dylib (macOS nm -U = defined only).
 nm -gU "$OUT/libBepInEx6IOS.dylib" | grep ' T _' | head -20 || true
 for sym in _mono_jit_init_version _mono_dllmap_insert _SystemNative_GetEnv \
-           _DobbyHook _DobbyPrepare _DobbyCommit _DobbyDestroy; do
+           _DobbyHook _DobbyPrepare _DobbyCommit _DobbyDestroy \
+           _BepInEx6IOS_ReadCode _BepInEx6IOS_WriteCode \
+           _BepInEx6IOS_MakeWritable _BepInEx6IOS_MakeExecutable \
+           _BepInEx6IOS_WriteTrampoline _BepInEx6IOS_AllocTrampoline \
+           _BepInEx6IOS_JitWriteRoute; do
     if ! nm -gU "$OUT/libBepInEx6IOS.dylib" | grep -qE " T $sym\$"; then
         echo "FATAL: required symbol $sym missing from libBepInEx6IOS.dylib" >&2
         exit 1

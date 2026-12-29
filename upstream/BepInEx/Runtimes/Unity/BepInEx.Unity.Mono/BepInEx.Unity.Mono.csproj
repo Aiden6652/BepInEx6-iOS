@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
     <PropertyGroup>
         <Description>BepInEx support library for Mono Unity games</Description>
         <TargetFrameworks>net35;netstandard2.0</TargetFrameworks>
@@ -16,7 +16,7 @@
     </ItemGroup>
     <ItemGroup>
         <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="All"/>
-        <PackageReference Include="HarmonyX" Version="2.10.2" />
+        <ProjectReference Include="../../../../../chain/HarmonyX/Harmony/Harmony.csproj" />
         <PackageReference Include="UnityEngine" Version="5.6.1" IncludeAssets="compile"/>
         <PackageReference Include="Unity.InputSystem" version="1.5.0" IncludeAssets="compile"/>
     </ItemGroup>
