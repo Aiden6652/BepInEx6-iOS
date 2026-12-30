@@ -696,6 +696,107 @@ static void log_crash(int sig, siginfo_t *si, void *ucv) {
     if (g_logfp) fflush(g_logfp);
 }
 
+/* [R265-port] Full AUI on-device verified self-heal chain, ported into the
+ * BepInEx6-iOS host architecture:
+ *   - R261 W^X fetch fault: spin 8192 (~819ms) for Mono active write window,
+ *     NEVER flip while the window is still open; only flip R-X if page has no X.
+ *   - R262/R264/R265 bad branch: when PC is hijacked to a zeroed stack page OR
+ *     a permanently non-executable data page (max has no X), decode LR-4 via
+ *     direct CPU read (vm_read_overwrite returns KERN_SUCCESS but fills 0 on
+ *     shared __TEXT inside chained fault handlers), handle bl imm26 + blr Xn,
+ *     and redirect PC to the real AOT target while leaving LR untouched.
+ * W^X window (max=0x7 includes X and PC holds valid JIT code) is never stolen. */
+static int g_r265_rescues = 0;
+
+static int try_heal_bad_branch(int sig, siginfo_t *si, void *ucv) {
+#ifdef __arm64__
+    if ((sig != SIGBUS && sig != SIGSEGV) || !ucv || g_r265_rescues >= 256) return 0;
+    ucontext_t *uc = (ucontext_t *)ucv;
+    arm_thread_state64_t *ss = &uc->uc_mcontext->__ss;
+    uintptr_t pc = (uintptr_t)ss->__pc;
+    uintptr_t lr = (uintptr_t)ss->__lr;
+    uintptr_t x16 = (uintptr_t)ss->__x[16];
+    uintptr_t x17 = (uintptr_t)ss->__x[17];
+    if (!pc || lr < 4 || (x17 != pc && x16 != pc)) return 0;
+
+    vm_address_t alr = (vm_address_t)lr;
+    vm_size_t slr = 0;
+    vm_region_basic_info_data_64_t blr; memset(&blr, 0, sizeof(blr));
+    mach_msg_type_number_t clr = VM_REGION_BASIC_INFO_COUNT_64;
+    mach_port_t olr = MACH_PORT_NULL;
+    int lr_exec = vm_region_64(mach_task_self(), &alr, &slr, VM_REGION_BASIC_INFO_64,
+                    (vm_region_info_t)&blr, &clr, &olr) == KERN_SUCCESS &&
+        lr >= alr && lr < alr + slr && (blr.protection & VM_PROT_EXECUTE);
+    if (!lr_exec) return 0;
+
+    Dl_info di;
+    if (!dladdr((void *)lr, &di) || !di.dli_fname ||
+        !(strstr(di.dli_fname, "UnityFramework") ||
+          strstr(di.dli_fname, "BepInEx6IOS"))) return 0;
+
+    uint32_t pcins = 1, pcins_m4 = 1;
+    mach_msg_type_number_t rp = 0, rp_m4 = 0;
+    int pc_zero =
+        vm_read_overwrite(mach_task_self(), (vm_address_t)pc, 4,
+            (vm_address_t)&pcins, &rp) == KERN_SUCCESS &&
+        rp == 4 && pcins == 0 && pc >= 4 &&
+        vm_read_overwrite(mach_task_self(), (vm_address_t)(pc - 4), 4,
+            (vm_address_t)&pcins_m4, &rp_m4) == KERN_SUCCESS &&
+        rp_m4 == 4 && pcins_m4 == 0;
+
+    vm_address_t apc = (vm_address_t)pc;
+    vm_size_t spc = 0;
+    vm_region_basic_info_data_64_t bpc; memset(&bpc, 0, sizeof(bpc));
+    mach_msg_type_number_t cpc = VM_REGION_BASIC_INFO_COUNT_64;
+    mach_port_t opc = MACH_PORT_NULL;
+    int pc_noexec =
+        pc >= 4 &&
+        vm_region_64(mach_task_self(), &apc, &spc, VM_REGION_BASIC_INFO_64,
+            (vm_region_info_t)&bpc, &cpc, &opc) == KERN_SUCCESS &&
+        pc >= apc && pc < apc + spc && !(bpc.max_protection & VM_PROT_EXECUTE);
+    if (!(pc_zero || pc_noexec)) return 0;
+
+    /* LR page is verified R-X: direct CPU read of LR-4, never trust vm_read. */
+    uint32_t bl = *(volatile uint32_t *)(lr - 4);
+    uintptr_t target = 0;
+    int rn = -1;
+    if ((bl & 0xfc000000u) == 0x94000000u) {
+        int64_t off = (int64_t)(bl & 0x03ffffffu) << 2;
+        if (bl & 0x02000000u) off -= (int64_t)0x10000000LL;
+        target = (lr - 4) + (uintptr_t)off;
+    } else if ((bl & 0xfc1fffffu) == 0xd63f0000u) {
+        rn = (int)((bl >> 5) & 0x1f);
+        target = (uintptr_t)ss->__x[rn];
+    }
+    if (target < 16) return 0;
+    vm_address_t at = (vm_address_t)target;
+    vm_size_t st = 0;
+    vm_region_basic_info_data_64_t bt; memset(&bt, 0, sizeof(bt));
+    mach_msg_type_number_t ct = VM_REGION_BASIC_INFO_COUNT_64;
+    mach_port_t ot = MACH_PORT_NULL;
+    Dl_info dt;
+    if (vm_region_64(mach_task_self(), &at, &st, VM_REGION_BASIC_INFO_64,
+            (vm_region_info_t)&bt, &ct, &ot) == KERN_SUCCESS &&
+        target >= at && target < at + st && (bt.protection & VM_PROT_EXECUTE) &&
+        (bt.shared == 1 ||
+         (dladdr((void *)target, &dt) && dt.dli_fname &&
+          (strstr(dt.dli_fname, "UnityFramework") ||
+           strstr(dt.dli_fname, "BepInEx6IOS"))))) {
+        ss->__pc = target;
+        g_r265_rescues++;
+        hlog("[R265] 坏跳转重定向 kind=%s pc=0x%lx -> target=0x%lx lr=0x%lx sym=%s max=0x%x sig=%d (n=%d/256)",
+             rn >= 0 ? "blr-target" : "bl-target", (unsigned long)pc,
+             (unsigned long)target, (unsigned long)lr,
+             di.dli_sname ? di.dli_sname : "?", (unsigned int)bpc.max_protection,
+             sig, g_r265_rescues);
+        return 1;
+    }
+#else
+    (void)sig; (void)si; (void)ucv;
+#endif
+    return 0;
+}
+
 static int try_self_heal_jit_page(int sig, siginfo_t *si, void *ucv) {
     if ((sig != SIGBUS && sig != SIGSEGV) || !si || !si->si_addr) return 0;
     long ps = sysconf(_SC_PAGESIZE);
@@ -715,22 +816,23 @@ static int try_self_heal_jit_page(int sig, siginfo_t *si, void *ucv) {
     if (bi.shared != 0) return 0;
     if (!(bi.max_protection & VM_PROT_EXECUTE) || !(bi.max_protection & VM_PROT_WRITE)) return 0;
 
-    /* Fetch fault on a transiently RW JIT page: first spin briefly for the
-     * Mono active write window (R222) to close; only force R-X if still needed. */
     uintptr_t pc = 0;
 #ifdef __arm64__
     if (ucv) pc = (uintptr_t)((ucontext_t *)ucv)->uc_mcontext->__ss.__pc;
 #endif
     int fetch_fault = (pc != 0 && ((pc & ~(uintptr_t)(ps - 1)) == pg));
+    /* [R261] If the Mono active write window is still open (page has X again),
+     * never force R-X; let CPU retry the fetch. */
     if (fetch_fault && (bi.protection & VM_PROT_EXECUTE)) {
-        for (int k = 0; k < 128; k++) {
+        for (int k = 0; k < 8192; k++) {
             usleep(100);
             vm_prot_t c2 = 0, m2 = 0;
             if (page_prot_status((void *)pg, &c2, &m2) == 0 && (c2 & VM_PROT_EXECUTE))
-                return 1; /* window closed by Mono, retry instruction */
+                return 1;
         }
+        return 0;
     } else if (!(bi.protection & VM_PROT_WRITE) && (bi.protection & VM_PROT_EXECUTE)) {
-        return 0; /* already R-X; not a JIT window fault */
+        return 0;
     }
 
     if (!r220_throttle(pg)) return 0;
@@ -740,7 +842,7 @@ static int try_self_heal_jit_page(int sig, siginfo_t *si, void *ucv) {
     sys_icache_invalidate((void *)pg, (size_t)ps);
     g_self_heals++;
     if (g_self_heals <= 32 || g_self_heals % 100 == 0)
-        hlog("JIT page self-heal #%d: 0x%lx -> R-X (sig=%d)", g_self_heals, (unsigned long)pg, sig);
+        hlog("[R261] 取指fault #%d: 0x%lx -> R-X (sig=%d)", g_self_heals, (unsigned long)pg, sig);
     return 1;
 }
 
@@ -754,7 +856,7 @@ static void chained_handler(int sig, siginfo_t *si, void *ucv) {
         raise(sig);
         return;
     }
-    if (try_self_heal_jit_page(sig, si, ucv)) {
+    if (try_heal_bad_branch(sig, si, ucv) || try_self_heal_jit_page(sig, si, ucv)) {
         __sync_sub_and_fetch(&g_handler_in, 1);
         return;
     }
@@ -798,7 +900,7 @@ static void install_chained_handlers(void) {
     sigaction(SIGABRT, &sa, &g_old_abrt);
     sigaction(SIGILL,  &sa, &g_old_ill);
     g_chained = 1;
-    hlog("chained crash handlers installed (JIT page SIGBUS self-heal active)");
+    hlog("chained crash handlers installed (R261 W^X fetch-fault + R265 bad-branch redirect active)");
 }
 
 /* ===========================================================================
