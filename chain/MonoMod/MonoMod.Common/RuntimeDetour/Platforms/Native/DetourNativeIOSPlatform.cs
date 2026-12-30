@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using MonoMod.Utils;
 
@@ -106,18 +107,28 @@ namespace MonoMod.RuntimeDetour.Platforms {
                 throw new InvalidOperationException($"iOS detour apply failed at 0x{detour.Method.ToInt64():X16}");
         }
 
+        private static readonly Dictionary<IntPtr, UIntPtr> Allocations = new Dictionary<IntPtr, UIntPtr>();
+
         public IntPtr MemAlloc(uint size) {
             int ps = PageSize;
             UIntPtr len = (UIntPtr)(((size + (uint)ps - 1) / (uint)ps) * (uint)ps);
             IntPtr p = mmap(IntPtr.Zero, len, PROT_READ | PROT_WRITE,
                             MAP_PRIVATE | MAP_ANON | MAP_JIT, -1, IntPtr.Zero);
             if (p == new IntPtr(-1)) return IntPtr.Zero;
+            lock (Allocations) Allocations[p] = len;
             return p;
         }
 
         public void MemFree(IntPtr ptr) {
             if (ptr == IntPtr.Zero || ptr == new IntPtr(-1)) return;
-            munmap(ptr, (UIntPtr)PageSize);
+            UIntPtr len;
+            lock (Allocations) {
+                if (!Allocations.TryGetValue(ptr, out len))
+                    len = (UIntPtr)PageSize;
+                else
+                    Allocations.Remove(ptr);
+            }
+            munmap(ptr, len);
         }
 
         private static int DetourSize(byte type) {

@@ -299,12 +299,40 @@ int BepInEx6IOS_SealTrampoline(void *addr, int size) {
  *   3 HFA_F64      - 1..2 doubles returned in v0.d[0]..v1.d[0]
  *   4 HFA_V128     - 128-bit vector returned in v0
  *   5 INT_PAIR     - <=16 byte non-HFA aggregate returned in x0 / x1
- * ------------------------------------------------------------------------ */
+ */
+#define RET_PRIMITIVE   0
+#define RET_SRET        1
+#define RET_HFA_F32     2
+#define RET_HFA_F64     3
+#define RET_HFA_V128    4
+#define RET_INT_PAIR    5
+
 typedef struct {
     void *managed_entry;
     int ret_class;
     int ret_size;
 } aapcs64_stub_config_t;
+
+static __thread void *t_aapcs64_sret = NULL;
+
+/* Called by aapcs64_stub.S with: w0=ret_class, w1=ret_size, x2=scratch, x3=caller x8. */
+__attribute__((visibility("default")))
+void BepInEx6IOS_StubEnter(int ret_class, int ret_size, void *scratch, void *caller_x8) {
+    (void)ret_size;
+    if (ret_class == RET_SRET) {
+        t_aapcs64_sret = caller_x8;
+    } else if (ret_class >= RET_HFA_F32) {
+        memset(scratch, 0, 16);
+        t_aapcs64_sret = scratch;
+    } else {
+        t_aapcs64_sret = NULL;
+    }
+}
+
+__attribute__((visibility("default")))
+void *BepInEx6IOS_GetSret(void) {
+    return t_aapcs64_sret;
+}
 
 extern void BepInEx6IOS_Aapcs64Bridge(void);
 

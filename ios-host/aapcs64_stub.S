@@ -24,44 +24,6 @@
  *   [sp, #208..223] 16-byte scratch return buffer
  *   [sp, #224..239] x19, x20
  */
-#include <string.h>
-#include <mach/mach.h>
-
-/* ret_class values (shared with Il2CppDetourMethodPatcher.IOS) */
-#define RET_PRIMITIVE   0
-#define RET_SRET        1
-#define RET_HFA_F32     2
-#define RET_HFA_F64     3
-#define RET_HFA_V128    4
-#define RET_INT_PAIR    5
-
-typedef struct {
-    void *managed_entry;
-    int ret_class;
-    int ret_size;
-} aapcs64_stub_config_t;
-
-static __thread void *t_sret = NULL;
-
-/* Called by the bridge with: w0=ret_class, w1=ret_size, x2=scratch, x3=caller x8. */
-__attribute__((visibility("default")))
-void BepInEx6IOS_StubEnter(int ret_class, int ret_size, void *scratch, void *caller_x8) {
-    (void)ret_size;
-    if (ret_class == RET_SRET) {
-        t_sret = caller_x8;
-    } else if (ret_class >= RET_HFA_F32) {
-        memset(scratch, 0, 16);
-        t_sret = scratch;
-    } else {
-        t_sret = NULL;
-    }
-}
-
-__attribute__((visibility("default")))
-void *BepInEx6IOS_GetSret(void) {
-    return t_sret;
-}
-
 .text
 .align 2
 .globl _BepInEx6IOS_Aapcs64Bridge
@@ -102,46 +64,46 @@ _BepInEx6IOS_Aapcs64Bridge:
     mov     x9, x0
     fmov    d10, d0
     ldr     w11, [x19, #8]
-    cbz     w11, .Lprimitive
+    cbz     w11, Lbepinex_primitive
     cmp     w11, #1
-    b.eq    .Lexit                  /* SRET: caller's x8 already restored */
+    b.eq    Lbepinex_exit                  /* SRET: caller's x8 already restored */
 
     cmp     w11, #2
-    b.eq    .Lhfa_f32
+    b.eq    Lbepinex_hfa_f32
     cmp     w11, #3
-    b.eq    .Lhfa_f64
+    b.eq    Lbepinex_hfa_f64
     cmp     w11, #4
-    b.eq    .Lhfa_v128
+    b.eq    Lbepinex_hfa_v128
     cmp     w11, #5
-    b.eq    .Lint_pair
-    b       .Lexit
+    b.eq    Lbepinex_int_pair
+    b       Lbepinex_exit
 
-.Lprimitive:
+Lbepinex_primitive:
     mov     x0, x9
     fmov    d0, d10
-    b       .Lexit
+    b       Lbepinex_exit
 
-.Lhfa_f32:
+Lbepinex_hfa_f32:
     ldr     s0, [sp, #208]
     ldr     s1, [sp, #212]
     ldr     s2, [sp, #216]
     ldr     s3, [sp, #220]
-    b       .Lexit
+    b       Lbepinex_exit
 
-.Lhfa_f64:
+Lbepinex_hfa_f64:
     ldr     d0, [sp, #208]
     ldr     d1, [sp, #216]
-    b       .Lexit
+    b       Lbepinex_exit
 
-.Lhfa_v128:
+Lbepinex_hfa_v128:
     ldr     q0, [sp, #208]
-    b       .Lexit
+    b       Lbepinex_exit
 
-.Lint_pair:
+Lbepinex_int_pair:
     ldr     x0, [sp, #208]
     ldr     x1, [sp, #216]
 
-.Lexit:
+Lbepinex_exit:
     ldp     x19, x20, [sp, #224]
     ldr     x30, [sp, #200]
     add     sp, sp, #240

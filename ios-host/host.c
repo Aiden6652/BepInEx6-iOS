@@ -28,12 +28,13 @@
 #include <sys/proc.h>
 #include <mach/mach.h>
 #include <mach/vm_region.h>
+#include <mach/vm_map.h>
 #include <mach/vm_statistics.h>
 #include <mach-o/dyld.h>
-#include <mach/mach.h>
 #include <dispatch/dispatch.h>
 #include <os/log.h>
 #include <signal.h>
+#include <ucontext.h>
 #include <setjmp.h>
 #include <libkern/OSCacheControl.h>
 
