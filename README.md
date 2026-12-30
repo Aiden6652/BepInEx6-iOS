@@ -7,12 +7,15 @@ BepInEx 6 完整加载链的 iOS (arm64) **全量源码级原生移植**，面�
 ## 启动链
 
 ```
-注入 libBepInEx6IOS.dylib（constructor 异步派发，避免 dyld 锁内初始化）
-  └─ 等待 CS_DEBUGGED / P_TRACED
+注入 libBepInEx6IOS.dylib（constructor 第一行 R193 裸落盘打点 → R160 PT_TRACE_ME 清 CS_HARD）
+  └─ 8MB boot 线程 + 主线程泵 CFRunLoop（PC Doorstop 同步阻塞语义）
+  └─ 等待 CS_DEBUGGED / P_TRACED（默认 60s）
+  └─ JIT 写路线冒烟 E/F/G/A/B/C/D（vm_region_64 真实保护位校验）
+  └─ mach 异常端口（task + 全线程 thread 级） + stdio 管道捕获
   └─ MonoVM (自编译 dotnet/runtime v8.0.32 + iOS JIT/W^X 补丁, MAP_JIT, aot_only=0, 纯 IL BCL)
   └─ 链式崩溃取证 + JIT 页 SIGBUS 自愈
-  └─ dllmap: libSystem.* shim / dobby / BepInEx6IOS → 本 dylib
-  └─ 加载 BepInEx/core/BepInEx.Unity.IL2CPP.dll
+  └─ dllmap: libSystem.* shim / dobby / GameAssembly* → 本 dylib / UnityFramework
+  └─ 主线程 mono_thread_attach + 加载 BepInEx/core/BepInEx.Unity.IL2CPP.dll
        └─ BepInEx.Unity.IL2CPP.IOSDoorstop.Start()
             └─ EnvVars.SetIOS() + 原生定位 UnityFramework
             └─ UnityPreloaderRunner.PreloaderMain()
@@ -82,8 +85,10 @@ native/libSystem.*.dylib  # fallback
 
 | 变量 | 作用 |
 |---|---|
-| `BEPINEX6_JIT_WAIT_MS` | 等待调试器附加超时（默认 2000ms） |
+| `BEPINEX6_JIT_WAIT_MS` | 等待调试器附加超时（默认 60000ms） |
 | `BEPINEX6_IOS_UNITY_FRAMEWORK` | 手动指定 UnityFramework 路径（默认自动查找） |
+
+宿主运行期（R160 CS_HARD 清除、R176 mach 异常端口、R158/R220/R221 崩溃取证与 JIT 页自愈、R193 裸落盘、六路线 JIT 冒烟、8MB 栈、日志轮转）与自编译 MonoVM 脚本均移植自 [AUI-Mod-Loader](https://github.com/Aiden6652/AUI-Mod-Loader) 的真机验证实现，clone 到本地副本后剥离 Nebula 专属逻辑；原仓库未做任何修改。
 
 ## 第三方组件
 
