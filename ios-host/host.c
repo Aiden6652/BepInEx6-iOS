@@ -44,12 +44,19 @@
 #include <mach/vm_map.h>
 #include <mach/vm_statistics.h>
 #include <mach/thread_act.h>
+#include <mach/thread_status.h>
+#ifdef __arm64__
+#include <mach/arm/thread_status.h>
+/* iOS SDK 的 <ucontext.h> 是 XOPEN 弃用接口, 要求 _XOPEN_SOURCE;
+   <sys/ucontext.h> 直接暴露 Darwin arm64 的 ucontext_t/uc_mcontext.__ss,
+   与 AUI-Mod-Loader 真机验证一致的写法。 */
+#include <sys/ucontext.h>
+#endif
 #include <mach-o/dyld.h>
 #include <dispatch/dispatch.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <os/log.h>
 #include <signal.h>
-#include <ucontext.h>
 #include <setjmp.h>
 #include <libkern/OSCacheControl.h>
 
