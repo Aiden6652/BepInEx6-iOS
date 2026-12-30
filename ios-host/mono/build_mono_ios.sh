@@ -992,7 +992,7 @@ else
   echo "    MONO_IOS_JIT 未开启，保留标准 DISABLE_JIT 构建（standard 安全）"
 fi
 
-echo "=== [3.7/5] R91: 元数据损坏兜底（列宽非法不再 g_assert_not_reached 崩）===
+echo "=== [3.7/5] R91: 元数据损坏兜底（列宽非法不再 g_assert_not_reached 崩）==="
 # [R91 更正] 之前认定的根因（169 个 DLL 缺失 256 字节 size_bitfield / 表布局损坏）
 #   是【误判】：tools/scan_metadata_integrity.py 把 mono 表结构写错了（表 35 AssemblyRef
 #   少算 12 字节/行、表 38/39/40/42 全错、漏掉 30/31/33/34/36/37、HasCustomAttribute
