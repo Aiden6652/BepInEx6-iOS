@@ -74,6 +74,9 @@
 - **R160** `PT_TRACE_ME` 清 `CS_HARD`/`CS_KILL` 并置 `CS_DEBUGGED`（`CS_DEBUGGED` 只管不杀进程，签名页映射仍被 `CS_HARD` 拒绝），配套 `PT_SIGEXC` + `EXC_SOFTWARE` 异常端口防 traced 进程收信号挂死。
 - **R176** mach 异常端口（task 级 + 每 0.5s 全线程补装 thread 级，防 debugserver 覆盖 task 端口），`EXC_BAD_ACCESS` 先于 BSD signal 打印 fault 地址/PC/寄存器/PC_CTX，回复 `KERN_FAILURE` 转发给 mono。
 - **R158/R220/R221/R222** 链式接管 SIGSEGV/SIGBUS/SIGABRT/SIGILL：递归哨兵防 double-fault、同页节流、fault 页 prot/max/share 与 PC/LR 页取证；私有匿名 JIT 页（`shared=0`、max 含 W+X）的取指 fault 先等待 Mono 活跃写窗口关闭，必要时原地翻回 R-X + 刷 icache 自愈，其余转发 mono 原 handler。
+- **R261/R265 全量自愈链**（AUI 真机 R265 移植，按本仓库命名/路径落地）：
+  - R261 W^X 取指 fault：spin 8192（约 819ms）等 Mono 活跃写窗口关闭，窗口仍开绝不抢翻；仅窗口关且页无 X 才 `vm_protect` 翻 R-X + `sys_icache_invalidate`，单页上限 4096。
+  - R262/R264/R265 坏跳转重定向：`x16/x17 == PC` 且「PC 与 pc-4 全 0」或「PC 页 max 永久无 X」时，验 LR 页 R-X 且归属 UnityFramework/BepInEx6IOS，**无条件 CPU 直读 `*(volatile uint32_t*)(lr-4)`**（`vm_read_overwrite` 在链式 fault handler 中读 shared `__TEXT` 会返回成功却填 0），同时解 `bl imm26` / `blr Xn`，把 PC 修正到真实可执行目标、LR 不动，让 AOT 函数真执行并正常返回。上限 256 次防循环。合法 W^X 窗口（max 含 X 且 PC 为合法 JIT 指令）绝不被误抢。
 - **JIT 冒烟** E/F/G/A/B/C/D 六路线（内核 `vm_region_64` 真实保护位校验，识别 mprotect 假成功）；调试 JIT 等待 60s（可 `BEPINEX6_JIT_WAIT_MS` 覆盖）；8MB boot 线程栈 + 主线程 `CFRunLoopRunInMode` 泵浦，对齐 PC Doorstop 同步阻塞语义且避免看门狗。
 - Unity 版本差异：`IOSNative.FindGlobalMetadata()` 多布局搜索 `global-metadata.dat`（不再由固定配置路径硬编码）。
 
