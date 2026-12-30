@@ -1053,7 +1053,7 @@ static void *boot_thread(void *arg) {
     if (!home || !*home) home = "/var/mobile";
     snprintf(homepage, sizeof(homepage), "%s/Documents/BepInEx", home);
     char root_log[1024];
-    snprintf(root_log, sizeof(root_log), "%s/BepInEx6-iOS-host.log", homepage);
+    snprintf(root_log, sizeof(root_log), "%s/iceInEx-host.log", homepage);
     log_open(root_log);
     neb_capture_stdio();
 

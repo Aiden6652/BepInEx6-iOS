@@ -1,5 +1,5 @@
 /*
- * BepInEx6-iOS — native code-page primitives
+ * iceInEx — native code-page primitives
  *
  * Shared low-level implementation for the entire loading chain:
  *   - Dobby patched source (execute-only __TEXT_EXEC hook)
@@ -114,7 +114,7 @@ int BepInEx6IOS_ReadCode(void *src, uint8_t *dst, int size) {
                                         (vm_address_t)(uintptr_t)dst,
                                         &out);
     if (kr != KERN_SUCCESS || out != (vm_size_t)size) {
-        fprintf(stderr, "[BepInEx6-iOS] ReadCode FAILED %p size=%d kr=%d out=%lu\n",
+        fprintf(stderr, "[iceInEx] ReadCode FAILED %p size=%d kr=%d out=%lu\n",
                 src, size, (int)kr, (unsigned long)out);
         return -1;
     }
