@@ -47,11 +47,12 @@
 - `dobby_shim.c`：仅做 `DobbyPrepare/Commit/Destroy` 两阶段 API 桥接，不改权限。
 
 ### 5. 原生宿主 (`ios-host`)
-- `host.c`：异步构造启动、等待调试 JIT (`CS_DEBUGGED`/`P_TRACED`)、`mono_setmmapjit(1)`、JIT 写入路线冒烟探测（路线 E `MAP_JIT(RW)→mprotect(R-X)` / 路线 A `MAP_JIT(R-X)+vm_write`）、CoreLib shim dllmap、Dobby/BepInEx6IOS dllmap、调用 `BepInEx.Unity.IL2CPP.IOSDoorstop.Start()`。
+- `host.c`：以 AUI 真机验证的 `src/mono_host/nebula_mono_host.c` 为基底 clone 到本仓库后本地改写，剥离全部 Nebula 专属逻辑（内嵌 blob、游戏时序闸门、两阶段 Start、cctor DEFER、插件强推），完整保留通用 iOS MonoVM 运行期（见第 8 节）。
 - `code_page.c`（新增）：供 MonoMod / Il2CppInterop / Dobby 共用的代码页原语（`BepInEx6IOS_ReadCode/WriteCode/MakeWritable/MakeExecutable/WriteTrampoline/AllocTrampoline/FlushICache`），与 Dobby 补丁同源 R200/R146 策略。
 - `build-ios.sh`：全链 DLL 打包入 `BepInEx/core`，编译宿主与 code_page，交叉编译 arm64 iPhoneOS dylib，校验关键导出符号。
 
 ### 6. 自编译 MonoVM (`ios-host/mono/build_mono_ios.sh`)
+- 脚本与 AUI `scripts/build_mono_ios.sh` 同源（逐行核对，唯一差异是剥离 Nebula 专属 R115/R119 cctor 诊断与 DEFER 段）。
 - 官方 `Microsoft.NETCore.App.Runtime.Mono.ios-arm64` 的 `libmonosgen-2.0.a` **不能在 iOS 启动**：`mono_arch_init` 调用 `mini_get_breakpoint_trampoline()`，而 `MONO_ARCH_HAVE_SDB_TRAMPOLINES` 未定义，直接 `g_assert_not_reached()`；且缺少 iOS W^X 写窗口翻转与 dllmap 支持。
 - 从 `dotnet/runtime v8.0.32` 源码编译，纳入 AUI 真机验证的补丁（移除 Nebula 专属 cctor 诊断/DEFER）：
   - `mini-arm64.c` 跳过 sdb breakpoint trampoline
@@ -66,14 +67,18 @@
 - `code_page.c`：`BepInEx6IOS_CreateAapcs64Stub` 在 MAP_JIT 页生成每实例 stub（movz/movk x17=config、x16=bridge、br x16）。
 - `Il2CppDetourMethodPatcher`：iOS ARM64 分支通过 `il2cpp_class_get_fields` 递归检测 HFA，生成 void 返回 trampoline 并用 `cpblk` 写 TLS sret，支持大结构体/小结构体/HFA/基本类型全部返回类别；异常时通过 `succeeded` 标志跳过写回。
 
-### 8. 宿主运行参数与崩溃取证 (`ios-host/host.c`)
-- `NSHomeDirectory()` 替代 `getenv("HOME")` 与托管 `IOSPlatform.cs` 同源。
+### 8. 宿主运行期与崩溃取证 (`ios-host/host.c`，源自 AUI 真机验证实现)
+- `NSHomeDirectory()` 替代 `getenv("HOME")` 与托管 `IOSPlatform.cs` 同源；`mono_thread_attach` 后的真实主线程才调用 `IOSDoorstop.Start()`，不在 dyld constructor 栈上初始化 Mono。
 - `mono_jit_init` 前设置 `MONO_DEBUG=explicit-null-checks`、`MONO_GC_PARAMS=major=marksweep`。
-- mono_jit_init 后链式接管 SIGSEGV/SIGBUS/SIGABRT/SIGILL：打印 fault 地址/PC/SP/页权限，匿名 JIT 页 RW 无 X 的取指 fault 原地翻回 R-X 自愈（R220/R247 策略），其余转发 mono 原 handler。
+- **R193** 裸落盘阶段打点（constructor 第一行 `open/write/fsync`），SIGKILL 前也留最后一步；文件日志 `.prev` 轮转防重启冲掉崩溃现场；`stderr/stdout` 管道捕获 mono 断言遗言。
+- **R160** `PT_TRACE_ME` 清 `CS_HARD`/`CS_KILL` 并置 `CS_DEBUGGED`（`CS_DEBUGGED` 只管不杀进程，签名页映射仍被 `CS_HARD` 拒绝），配套 `PT_SIGEXC` + `EXC_SOFTWARE` 异常端口防 traced 进程收信号挂死。
+- **R176** mach 异常端口（task 级 + 每 0.5s 全线程补装 thread 级，防 debugserver 覆盖 task 端口），`EXC_BAD_ACCESS` 先于 BSD signal 打印 fault 地址/PC/寄存器/PC_CTX，回复 `KERN_FAILURE` 转发给 mono。
+- **R158/R220/R221/R222** 链式接管 SIGSEGV/SIGBUS/SIGABRT/SIGILL：递归哨兵防 double-fault、同页节流、fault 页 prot/max/share 与 PC/LR 页取证；私有匿名 JIT 页（`shared=0`、max 含 W+X）的取指 fault 先等待 Mono 活跃写窗口关闭，必要时原地翻回 R-X + 刷 icache 自愈，其余转发 mono 原 handler。
+- **JIT 冒烟** E/F/G/A/B/C/D 六路线（内核 `vm_region_64` 真实保护位校验，识别 mprotect 假成功）；调试 JIT 等待 60s（可 `BEPINEX6_JIT_WAIT_MS` 覆盖）；8MB boot 线程栈 + 主线程 `CFRunLoopRunInMode` 泵浦，对齐 PC Doorstop 同步阻塞语义且避免看门狗。
 - Unity 版本差异：`IOSNative.FindGlobalMetadata()` 多布局搜索 `global-metadata.dat`（不再由固定配置路径硬编码）。
 
 ## 待真机验证（预留时间至 2028 春节，不赶）
 1. `aapcs64_stub.S` 在目标 iOS + arm64e 下的 PAC / `blr` 行为，以及各 Unity 版本 HFA 返回类型覆盖。
-2. 自编译 MonoVM 的 R222 活跃写窗口与宿主 `probe_jit_write_route` 路线 E/A 在具体 iOS 版本 + 调试器组合下的配合，必要时扩展页级 SIGBUS 自愈阈值。
+2. 自编译 MonoVM 的 R222 活跃写窗口与宿主六路线 JIT 冒烟在具体 iOS 版本 + 调试器组合下的配合，必要时扩展页级 SIGBUS 自愈阈值。
 3. 各 Unity 版本 `UnityFramework` 加载时机、`il2cpp_init` 导出名与 metadata 实际位置。
 4. 真机完整加载 PC 模组（Harmony patch / Il2CppInterop 调用）回归验证。
