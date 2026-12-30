@@ -11,7 +11,7 @@ concurrency:
 
 jobs:
   managed-chain:
-    name: '1/2 Build BepInEx 6 managed chain (iOS native branch)'
+    name: '1/3 Build BepInEx 6 managed chain (iOS native branch)'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -43,17 +43,51 @@ jobs:
           path: managed-dist/*.dll
           retention-days: 7
 
-  ios-host:
-    name: '2/2 Cross-compile iOS arm64 host + package'
-    needs: managed-chain
+  mono-ios:
+    name: '2/3 Build patched MonoVM for iOS arm64'
     runs-on: macos-15-intel
-    timeout-minutes: 60
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache patched MonoVM build
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: ~/mono-installs
+          key: mono-ios-v8.0.32-${{ runner.os }}-${{ hashFiles('ios-host/mono/build_mono_ios.sh') }}
+
+      - name: Build MonoVM from dotnet/runtime source with iOS JIT/W^X patches
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: bash ios-host/mono/build_mono_ios.sh
+
+      - name: Verify MonoVM artifacts
+        run: |
+          test -f "$HOME/mono-installs/lib/libmonosgen-2.0.a"
+          test -f "$HOME/mono-installs/include/mono-2.0/mono/jit/jit.h"
+          echo "static libs: $(find "$HOME/mono-installs/lib" -maxdepth 1 -name '*.a' | wc -l)"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mono-ios
+          path: ~/mono-installs/
+          retention-days: 14
+
+  ios-host:
+    name: '3/3 Cross-compile iOS arm64 host + package'
+    needs: [managed-chain, mono-ios]
+    runs-on: macos-15-intel
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: managed-chain
           path: ${{ runner.temp }}/managed
+      - uses: actions/download-artifact@v4
+        with:
+          name: mono-ios
+          path: ~/mono-installs
 
       - name: Build native host dylib and BepInEx core bundle
         run: bash ios-host/build-ios.sh "${{ runner.temp }}/managed" "${{ runner.temp }}/BepInEx6-iOS"

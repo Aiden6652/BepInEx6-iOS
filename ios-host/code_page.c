@@ -288,3 +288,55 @@ __attribute__((visibility("default")))
 int BepInEx6IOS_SealTrampoline(void *addr, int size) {
     return BepInEx6IOS_MakeExecutable(addr, size);
 }
+
+/* ---------------------------------------------------------------------------
+ * AAPCS64 native -> managed trampoline bridge (see aapcs64_stub.S)
+ *
+ * ret_class:
+ *   0 primitive    - return value stays in x0 / v0 (managed entry returns it)
+ *   1 sret         - caller passes indirect result buffer in x8, returned in x8
+ *   2 HFA_F32      - 1..4 floats returned in v0.s[0]..v3.s[0]
+ *   3 HFA_F64      - 1..2 doubles returned in v0.d[0]..v1.d[0]
+ *   4 HFA_V128     - 128-bit vector returned in v0
+ *   5 INT_PAIR     - <=16 byte non-HFA aggregate returned in x0 / x1
+ * ------------------------------------------------------------------------ */
+typedef struct {
+    void *managed_entry;
+    int ret_class;
+    int ret_size;
+} aapcs64_stub_config_t;
+
+extern void BepInEx6IOS_Aapcs64Bridge(void);
+
+static void emit_mov64(uint32_t *code, unsigned reg, uintptr_t value) {
+    for (unsigned i = 0; i < 4; i++) {
+        uint32_t part = (uint32_t)((value >> (16 * i)) & 0xFFFFu);
+        uint32_t op = (i == 0) ? 0xD2800000u : 0xF2800000u; /* MOVZ / MOVK */
+        code[i] = op | (i << 21) | (part << 5) | reg;
+    }
+}
+
+__attribute__((visibility("default")))
+void *BepInEx6IOS_CreateAapcs64Stub(void *managed_entry, int ret_class, int ret_size) {
+    void *stub = BepInEx6IOS_AllocTrampoline(64);
+    void *cfgmem = mmap(NULL, (size_t)code_page_size(), PROT_READ | PROT_WRITE,
+                        MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (!stub || cfgmem == MAP_FAILED) return NULL;
+    aapcs64_stub_config_t *cfg = (aapcs64_stub_config_t *)cfgmem;
+    cfg->managed_entry = managed_entry;
+    cfg->ret_class = ret_class;
+    cfg->ret_size = ret_size;
+
+    uint32_t code[9];
+    emit_mov64(code + 0, 17, (uintptr_t)cfg);
+    emit_mov64(code + 4, 16, (uintptr_t)&BepInEx6IOS_Aapcs64Bridge);
+    code[8] = 0xD61F0000u | (16u << 5); /* BR X16 */
+
+    if (BepInEx6IOS_WriteTrampoline(stub, (const uint8_t *)code, sizeof(code)) != 0) {
+        munmap(cfgmem, (size_t)code_page_size());
+        BepInEx6IOS_FreeTrampoline(stub, sizeof(code));
+        return NULL;
+    }
+    BepInEx6IOS_SealTrampoline(stub, sizeof(code));
+    return stub;
+}

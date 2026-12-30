@@ -39,6 +39,7 @@
 
 // iOS SDK strips <sys/codesign.h>; csops is exported by libSystem.
 extern int csops(int pid, unsigned int ops, void *useraddr, unsigned long usersize);
+extern char *NSHomeDirectory(void);
 #ifndef CS_OPS_STATUS
 #define CS_OPS_STATUS 0
 #endif
@@ -245,6 +246,121 @@ int BepInEx6IOS_JitWriteRoute(void) {
     return g_jit_route;
 }
 
+/* ---------------------------------------------------------------------------
+ * Chained crash diagnostics + JIT page SIGBUS self-heal (AUI R158/R220/R247).
+ * Mono installs its own SIGSEGV/SIGBUS handlers in mono_jit_init; we chain
+ * on top of them rather than replacing them. A fault on an anonymous JIT page
+ * currently flipped RW (no X, max has X+W) is restored to R-X in place so the
+ * CPU can retry the fetch; everything else is logged with page protections and
+ * forwarded to Mono's original handler.
+ * ------------------------------------------------------------------------ */
+static struct sigaction g_old_segv, g_old_bus, g_old_abrt, g_old_ill;
+static int g_chained = 0;
+static int g_self_heals = 0;
+static uintptr_t g_last_heal_page = 0;
+static int g_last_heal_repeat = 0;
+
+static void log_crash(int sig, siginfo_t *si, void *ucv) {
+    uintptr_t pc = 0, sp = 0;
+#ifdef __arm64__
+    if (ucv) {
+        ucontext_t *uc = (ucontext_t *)ucv;
+        pc = (uintptr_t)uc->uc_mcontext->__ss.__pc;
+        sp = (uintptr_t)uc->uc_mcontext->__ss.__sp;
+    }
+#endif
+    uintptr_t fa = si ? (uintptr_t)si->si_addr : 0;
+    long ps = sysconf(_SC_PAGESIZE);
+    if (ps <= 0) ps = 16384;
+    vm_address_t a = (vm_address_t)(fa & ~(uintptr_t)(ps - 1));
+    vm_size_t sz = 0;
+    vm_region_basic_info_data_64_t bi;
+    mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64;
+    mach_port_t obj = MACH_PORT_NULL;
+    kern_return_t kr = vm_region_64(mach_task_self(), &a, &sz, VM_REGION_BASIC_INFO_64,
+                                    (vm_region_info_t)&bi, &cnt, &obj);
+    if (kr == KERN_SUCCESS)
+        hlog("CRASH sig=%d code=%d fault=0x%lx pc=0x%lx sp=0x%lx prot=%d max=%d shared=%d region=0x%lx+0x%lx",
+             sig, si ? si->si_code : 0, fa, pc, sp, bi.protection, bi.max_protection,
+             bi.shared, (uintptr_t)a, (uint64_t)sz);
+    else
+        hlog("CRASH sig=%d code=%d fault=0x%lx pc=0x%lx sp=0x%lx (vm_region_64 kr=%d)",
+             sig, si ? si->si_code : 0, fa, pc, sp, (int)kr);
+}
+
+static int try_self_heal_jit_page(int sig, siginfo_t *si) {
+    if ((sig != SIGBUS && sig != SIGSEGV) || !si || !si->si_addr) return 0;
+    long ps = sysconf(_SC_PAGESIZE);
+    if (ps <= 0) ps = 16384;
+    uintptr_t pg = (uintptr_t)si->si_addr & ~(uintptr_t)(ps - 1);
+    vm_address_t a = (vm_address_t)pg;
+    vm_size_t sz = 0;
+    vm_region_basic_info_data_64_t bi;
+    mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64;
+    mach_port_t obj = MACH_PORT_NULL;
+    kern_return_t kr = vm_region_64(mach_task_self(), &a, &sz, VM_REGION_BASIC_INFO_64,
+                                    (vm_region_info_t)&bi, &cnt, &obj);
+    if (kr != KERN_SUCCESS || pg < (uintptr_t)a || pg >= (uintptr_t)a + (uintptr_t)sz)
+        return 0;
+    /* Private anonymous JIT region only; never touch signed __TEXT (shared=2, max has no W). */
+    if (bi.shared > 1) return 0;
+    if (!(bi.max_protection & VM_PROT_EXECUTE) || !(bi.max_protection & VM_PROT_WRITE)) return 0;
+    if (!(bi.protection & VM_PROT_WRITE) || (bi.protection & VM_PROT_EXECUTE)) return 0;
+
+    if (g_last_heal_page == pg) {
+        if (++g_last_heal_repeat > 256) return 0;
+    } else {
+        g_last_heal_page = pg;
+        g_last_heal_repeat = 1;
+    }
+    vm_prot_t want = (vm_prot_t)((bi.max_protection & ~VM_PROT_WRITE) | VM_PROT_READ | VM_PROT_EXECUTE);
+    kern_return_t pkr = vm_protect(mach_task_self(), (vm_address_t)pg, (vm_size_t)ps, FALSE, want);
+    if (pkr != KERN_SUCCESS) return 0;
+    sys_icache_invalidate((void *)pg, (size_t)ps);
+    g_self_heals++;
+    if (g_self_heals <= 32 || g_self_heals % 100 == 0)
+        hlog("JIT page self-heal #%d: 0x%lx -> R-X", g_self_heals, pg);
+    return 1;
+}
+
+static void chained_handler(int sig, siginfo_t *si, void *ucv) {
+    if (try_self_heal_jit_page(sig, si)) return;
+    log_crash(sig, si, ucv);
+    struct sigaction *old = NULL;
+    switch (sig) {
+        case SIGSEGV: old = &g_old_segv; break;
+        case SIGBUS:  old = &g_old_bus;  break;
+        case SIGABRT: old = &g_old_abrt; break;
+        case SIGILL:  old = &g_old_ill;  break;
+        default: break;
+    }
+    if (old && (old->sa_flags & SA_SIGINFO) && old->sa_sigaction) {
+        old->sa_sigaction(sig, si, ucv);
+        return;
+    }
+    if (old && old->sa_handler == SIG_IGN) return;
+    if (old && old->sa_handler && old->sa_handler != SIG_DFL) {
+        old->sa_handler(sig);
+        return;
+    }
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+
+static void install_chained_handlers(void) {
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_sigaction = chained_handler;
+    sa.sa_flags = SA_SIGINFO | SA_NODEFER;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGSEGV, &sa, &g_old_segv);
+    sigaction(SIGBUS,  &sa, &g_old_bus);
+    sigaction(SIGABRT, &sa, &g_old_abrt);
+    sigaction(SIGILL,  &sa, &g_old_ill);
+    g_chained = 1;
+    hlog("chained crash handlers installed (JIT page SIGBUS self-heal active)");
+}
+
 // Locate UnityFramework.framework/UnityFramework in the host app bundle.
 static int find_unity_framework(char *out, size_t cap) {
     const char *override = getenv("BEPINEX6_IOS_UNITY_FRAMEWORK");
@@ -360,8 +476,9 @@ static void setup_dllmaps(const char *self, const char *unity_framework) {
 static void boot(void) {
     g_log = os_log_create("dev.bepinex6.ios", "host");
     char homepage[1024];
-    const char *home = getenv("HOME");
-    if (!home) home = "/var/mobile";
+    const char *home = NSHomeDirectory();
+    if (!home || !*home) home = getenv("HOME");
+    if (!home || !*home) home = "/var/mobile";
 
     // Writable BepInEx root under Documents; Paths.cs / IOSDoorstop.cs map the
     // same layout in managed source (no Doorstop env-var indirection).
@@ -418,7 +535,16 @@ static void boot(void) {
     wait_for_debug_jit();
     g_jit_route = probe_jit_write_route();
 
+    // Mono runtime parameters required on iOS (set before mono_jit_init):
+    //   explicit-null-checks: iOS JIT cannot rely on hardware NULL trap pages
+    //   major=marksweep:      serial GC, no concurrent RO page write barriers
+    if (!getenv("MONO_DEBUG")) setenv("MONO_DEBUG", "explicit-null-checks", 1);
+    if (!getenv("MONO_GC_PARAMS")) setenv("MONO_GC_PARAMS", "major=marksweep", 1);
+    hlog("MONO_DEBUG=%s MONO_GC_PARAMS=%s", getenv("MONO_DEBUG"), getenv("MONO_GC_PARAMS"));
+
     // iOS enforces W^X: JIT code must be MAP_JIT, and pure-IL BCL must be JIT'd from IL.
+    // Our MonoVM is built from dotnet/runtime v8.0.32 with the iOS W^X write-window
+    // flip, sdb-trampoline bypass and dllmap enabled (ios-host/mono/build_mono_ios.sh).
     mono_setmmapjit(1);
     mono_jit_set_aot_only(0);
     setup_dllmaps(self, fw);
@@ -427,6 +553,7 @@ static void boot(void) {
     MonoDomain *domain = mono_jit_init_version("BepInEx6-iOS", "v4.0.30319");
     if (!domain) { hlog("FATAL: mono_jit_init_version failed"); return; }
     hlog("MonoVM initialized");
+    install_chained_handlers();
 
     mono_thread_attach(domain);
 

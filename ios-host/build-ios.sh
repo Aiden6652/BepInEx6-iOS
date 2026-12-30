@@ -13,6 +13,7 @@ MANAGED_DIR="${1:?usage: build-ios.sh <managed-dist-dir> <output-dir>}"
 OUT="${2:?usage: build-ios.sh <managed-dist-dir> <output-dir>}"
 CACHE="${CACHE_DIR:-$HOME/.cache/bepinex6-ios}"
 MONO_VERSION="${MONO_VERSION:-8.0.32}"
+MONO_INSTALL="${MONO_INSTALL:-$HOME/mono-installs}"
 MIN_IOS="${MIN_IOS:-13.0}"
 
 SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
@@ -24,13 +25,21 @@ mkdir -p "$OUT/BepInEx/core" "$OUT/BepInEx/config" "$OUT/native"
 
 echo "SDK: $SDK"
 echo "CC : $CCBIN"
-echo "MonoVM: $MONO_VERSION"
+echo "MonoVM: $MONO_VERSION (patched source build)"
 
 # ---------------------------------------------------------------------------
-# 1. Fetch official .NET 8 MonoVM packages
-#    ios-arm64  -> native static libs + headers + iOS native shims
-#    osx-arm64  -> pure-IL BCL (no AOT images, required for PIE+ASLR JIT)
+# 1. Build patched MonoVM from dotnet/runtime source (required on iOS)
+#    Official libmonosgen-2.0.a asserts in mono_arch_init (sdb trampoline),
+#    lacks iOS W^X JIT write-window flip and dllmap support.
 # ---------------------------------------------------------------------------
+if [ ! -f "$MONO_INSTALL/lib/libmonosgen-2.0.a" ] || [ ! -d "$MONO_INSTALL/include/mono-2.0" ]; then
+    echo "compiling patched MonoVM from source -> $MONO_INSTALL"
+    INSTALL="$MONO_INSTALL" bash "$ROOT/mono/build_mono_ios.sh"
+fi
+MONO_LIBS="$MONO_INSTALL/lib"
+MONO_INC="$MONO_INSTALL/include/mono-2.0"
+
+# Official .NET 8 MonoVM packages provide pure-IL BCL and iOS native shims.
 fetch_nupkg() {
     local id="$1" lower dest
     lower="$(printf '%s' "$id" | tr '[:upper:]' '[:lower:]')"
@@ -53,16 +62,15 @@ unzip -q -o "$IOS_NUPKG" 'runtimes/ios-arm64/native/*' -d "$WORK/ios"
 unzip -q -o "$OSX_NUPKG" 'runtimes/osx-arm64/lib/net8.0/*' 'runtimes/osx-arm64/native/System.Private.CoreLib.dll' -d "$WORK/osx"
 
 IOS_NATIVE="$WORK/ios/runtimes/ios-arm64/native"
-MONO_INC="$IOS_NATIVE/include/mono-2.0"
 BCL_DIR="$WORK/osx/runtimes/osx-arm64/lib/net8.0"
 
-if [ ! -f "$IOS_NATIVE/libmonosgen-2.0.a" ] || [ ! -d "$MONO_INC/mono" ]; then
-    echo "FATAL: MonoVM native libs/headers missing in $IOS_NATIVE" >&2
+if [ ! -f "$MONO_LIBS/libmonosgen-2.0.a" ] || [ ! -f "$MONO_INC/mono/jit/jit.h" ]; then
+    echo "FATAL: patched MonoVM native libs/headers missing in $MONO_INSTALL" >&2
     exit 1
 fi
 
 # ---------------------------------------------------------------------------
-# 2. Collect static libraries (pure-JIT component selection)
+# 2. Collect static libraries (patched MonoVM + official CoreLib shims/ICU)
 # ---------------------------------------------------------------------------
 LIBS=()
 FORCE_LOAD=()
@@ -76,7 +84,17 @@ while IFS= read -r line; do
         libicu*.a) FORCE_LOAD+=("$line"); continue ;;
     esac
     LIBS+=("$line")
-done < <(find "$IOS_NATIVE" -name '*.a' | sort)
+done < <(find "$MONO_LIBS" -maxdepth 1 -name '*.a' | sort)
+
+# CoreLib native shims + ICU come from the official iOS nupkg.
+while IFS= read -r line; do
+    base="$(basename "$line")"
+    [ -f "$MONO_LIBS/$base" ] && continue
+    case "$base" in
+        libSystem.Net.Security.Native.a) continue ;;
+        libSystem.*.a|libicu*.a) FORCE_LOAD+=("$line") ;;
+    esac
+done < <(find "$IOS_NATIVE" -maxdepth 1 -name '*.a' | sort)
 
 MI_FULL=0; MI_STUB=0
 for l in "${LIBS[@]}"; do
@@ -85,7 +103,7 @@ for l in "${LIBS[@]}"; do
         libmono-component-marshal-ilgen-stub-static.a) MI_STUB=1 ;;
     esac
 done
-if [ "$MI_FULL" -ne 1 ] || [ "$MI_STUB" -ne 0 ]; then
+if [ "$MI_STUB" -ne 0 ] || { [ -f "$MONO_LIBS/libmono-component-marshal-ilgen-static.a" ] && [ "$MI_FULL" -ne 1 ]; }; then
     echo "FATAL: marshal-ilgen must be full (got full=$MI_FULL stub=$MI_STUB)" >&2
     exit 1
 fi
@@ -140,6 +158,7 @@ echo "compiling ios-host/host.c -> libBepInEx6IOS.dylib"
     -Wl,-exported_symbols_list,"$OUT/export_list.txt" \
     "$ROOT/host.c" \
     "$ROOT/code_page.c" \
+    "$ROOT/aapcs64_stub.S" \
     "$ROOT/dobby_shim.c" \
     "${LIBS[@]}" \
     "${FORCE_ARGS[@]}" \
@@ -165,7 +184,8 @@ for sym in _SystemNative_GetEnv \
            _BepInEx6IOS_ReadCode _BepInEx6IOS_WriteCode \
            _BepInEx6IOS_MakeWritable _BepInEx6IOS_MakeExecutable \
            _BepInEx6IOS_WriteTrampoline _BepInEx6IOS_AllocTrampoline \
-           _BepInEx6IOS_JitWriteRoute; do
+           _BepInEx6IOS_JitWriteRoute _BepInEx6IOS_CreateAapcs64Stub \
+           _BepInEx6IOS_GetSret _BepInEx6IOS_Aapcs64Bridge; do
     case "$EXPORTED" in
         *"$sym"*) ;;
         *) echo "FATAL: exported symbol $sym missing from libBepInEx6IOS.dylib" >&2; exit 1 ;;
@@ -191,7 +211,6 @@ cat > "$OUT/BepInEx/config/BepInEx.cfg" <<'EOF'
 [IL2CPP]
 UpdateInteropAssemblies = false
 ScanMethodRefs = false
-GlobalMetadataPath = {GameDataPath}/Managed/Metadata/global-metadata.dat
 
 [Logging]
 LogLevel = Info

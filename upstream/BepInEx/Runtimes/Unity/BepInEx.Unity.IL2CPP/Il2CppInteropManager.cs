@@ -107,7 +107,7 @@ internal static partial class Il2CppInteropManager
 
     private static readonly ConfigEntry<string> GlobalMetadataPath = ConfigFile.CoreConfig.Bind(
      "IL2CPP", "GlobalMetadataPath",
-     IsIOS ? "{GameDataPath}/Managed/Metadata/global-metadata.dat"
+     IsIOS ? (IOSNative.FindGlobalMetadata() ?? "{GameDataPath}/Managed/Metadata/global-metadata.dat")
            : "{GameDataPath}/il2cpp_data/Metadata/global-metadata.dat",
      new StringBuilder()
          .AppendLine("The path to the IL2CPP metadata file.")

@@ -9,8 +9,9 @@ BepInEx 6 完整加载链的 iOS (arm64) **全量源码级原生移植**，面�
 ```
 注入 libBepInEx6IOS.dylib（constructor 异步派发，避免 dyld 锁内初始化）
   └─ 等待 CS_DEBUGGED / P_TRACED
-  └─ MonoVM (.NET 8, MAP_JIT, aot_only=0, 纯 IL BCL)
-  └─ dllmap: libSystem.* shim / dobby → 本 dylib
+  └─ MonoVM (自编译 dotnet/runtime v8.0.32 + iOS JIT/W^X 补丁, MAP_JIT, aot_only=0, 纯 IL BCL)
+  └─ 链式崩溃取证 + JIT 页 SIGBUS 自愈
+  └─ dllmap: libSystem.* shim / dobby / BepInEx6IOS → 本 dylib
   └─ 加载 BepInEx/core/BepInEx.Unity.IL2CPP.dll
        └─ BepInEx.Unity.IL2CPP.IOSDoorstop.Start()
             └─ EnvVars.SetIOS() + 原生定位 UnityFramework
@@ -49,12 +50,14 @@ AUI 仓库真机验证的 R110~R218 翻转方案已剥离 brk 路径后纳入 `i
 | `chain/MonoMod/` | MonoMod v22.07.31.01 源码（含 Common 共享源码 + iOS detour 平台） |
 | `chain/Il2CppInterop/` | Il2CppInterop v1.6.0 源码（含 iOS DllImportResolver / dyld 定位） |
 | `chain/Dobby/` | Dobby `b0176de` 同源源码（供 iOS 重编） |
-| `ios-host/host.c` | iOS 原生 MonoVM 宿主 + JIT 路线探测 |
-| `ios-host/code_page.c` | 全链共用的 execute-only 代码页原语（vm_read / R200 翻转 / MAP_JIT） |
+| `ios-host/host.c` | iOS 原生 MonoVM 宿主 + JIT 路线探测 + 崩溃取证/SIGBUS 自愈 |
+| `ios-host/code_page.c` | 全链共用的 execute-only 代码页原语（vm_read / R200 翻转 / MAP_JIT / AAPCS64 stub 生成器） |
+| `ios-host/aapcs64_stub.S` | AAPCS64 native→managed 桥接（x8 sret / HFA 返回归一化） |
 | `ios-host/dobby_shim.c` | Dobby 两段式 API 桥接 |
 | `ios-host/dobby/` | iOS arm64 `libdobby.a`、源码补丁、重编脚本 |
-| `ios-host/build-ios.sh` | 下载 .NET 8 MonoVM、重编 Dobby、链接 dylib、组装 core 包 |
-| `.github/workflows/build-ios.yml` | Actions：全链源码联编 + 交叉编译 iOS 宿主，产出 `BepInEx6-iOS` |
+| `ios-host/mono/build_mono_ios.sh` | 从 dotnet/runtime v8.0.32 自编译 patched MonoVM（官方 iOS 包在 `mono_arch_init` 必崩） |
+| `ios-host/build-ios.sh` | 自编译 MonoVM、重编 Dobby、链接 dylib、组装 core 包 |
+| `.github/workflows/build-ios.yml` | Actions：全链源码联编 + 自编译 MonoVM（带缓存）+ 交叉编译 iOS 宿主，产出 `BepInEx6-iOS` |
 
 ## 构建
 

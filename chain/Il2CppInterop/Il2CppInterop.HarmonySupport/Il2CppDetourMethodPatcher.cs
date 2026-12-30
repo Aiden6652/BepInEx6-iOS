@@ -1,4 +1,5 @@
-﻿using System.Reflection;
+﻿using System.IO;
+using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.InteropServices;
 using HarmonyLib;
@@ -57,6 +58,32 @@ internal unsafe class Il2CppDetourMethodPatcher : MethodPatcher
     };
 
     private static readonly List<object> DelegateCache = new();
+
+    // AAPCS64 return classes shared with ios-host/aapcs64_stub.S
+    private const int RetPrimitive = 0;
+    private const int RetSret = 1;
+    private const int RetHfaF32 = 2;
+    private const int RetHfaF64 = 3;
+    private const int RetHfaV128 = 4;
+    private const int RetIntPair = 5;
+
+    private static readonly bool IsIOSArm64 =
+        RuntimeInformation.ProcessArchitecture == Architecture.Arm64 &&
+        Directory.Exists("/System/Library/AccessibilityBundles");
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate void Aapcs64StubEntry();
+
+    [DllImport("BepInEx6IOS", EntryPoint = "BepInEx6IOS_GetSret",
+        CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr GetAapcs64Sret();
+
+    [DllImport("BepInEx6IOS", EntryPoint = "BepInEx6IOS_CreateAapcs64Stub",
+        CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr CreateAapcs64Stub(IntPtr managedEntry, int retClass, int retSize);
+
+    private static readonly MethodInfo GetAapcs64SretMethodInfo =
+        AccessTools.Method(typeof(Il2CppDetourMethodPatcher), nameof(GetAapcs64Sret));
     private INativeMethodInfoStruct modifiedNativeMethodInfo;
 
     private IDetour nativeDetour;
@@ -133,6 +160,12 @@ internal unsafe class Il2CppDetourMethodPatcher : MethodPatcher
 
         // Generate the MethodInfo instances
         var managedHookedMethod = copiedDmd.Generate();
+        if (IsIOSArm64)
+        {
+            // The AAPCS64 bridge installs the native detour inside the generator.
+            GenerateNativeToManagedTrampolineAapcs64(managedHookedMethod);
+            return managedHookedMethod;
+        }
         var unmanagedTrampolineMethod = GenerateNativeToManagedTrampoline(managedHookedMethod).Generate();
 
         // Apply a detour from the unmanaged implementation to the patched harmony method
@@ -208,6 +241,11 @@ internal unsafe class Il2CppDetourMethodPatcher : MethodPatcher
 
     private DynamicMethodDefinition GenerateNativeToManagedTrampoline(MethodInfo targetManagedMethodInfo)
     {
+        // AAPCS64 (iOS ARM64) passes the indirect result buffer in x8 and returns
+        // HFA aggregates in v0-v3; the x86-64 upstream trampoline cannot express x8.
+        if (IsIOSArm64)
+            return GenerateNativeToManagedTrampolineAapcs64(targetManagedMethodInfo);
+
         // managedParams are the interop types used on the managed side
         // unmanagedParams are IntPtr references that are used by IL2CPP compiled assembly
         var paramStartIndex = 0;
@@ -335,6 +373,158 @@ internal unsafe class Il2CppDetourMethodPatcher : MethodPatcher
         }
 
         il.Emit(OpCodes.Ret);
+
+        return dmd;
+    }
+
+    /// <summary>
+    ///     Classify an IL2CPP value type under AAPCS64 (ARM IHI 0055B):
+    ///     &gt;16 bytes -&gt; sret in x8; 1..4 homogeneous floats/doubles -&gt; HFA in v0-v3;
+    ///     otherwise -&gt; 1 or 2 integer registers x0/x1.
+    /// </summary>
+    private static int ClassifyAapcs64Return(IntPtr classPtr, int valueSize)
+    {
+        if (valueSize > 16)
+            return RetSret;
+
+        var scalarSizes = new List<int>();
+        var iter = IntPtr.Zero;
+        IntPtr field;
+        while ((field = IL2CPP.il2cpp_class_get_fields(classPtr, ref iter)) != IntPtr.Zero)
+        {
+            var fieldType = IL2CPP.il2cpp_field_get_type(field);
+            string name = IL2CPP.il2cpp_type_get_name_(fieldType);
+            int scalar = name == "System.Single" ? 4 : name == "System.Double" ? 8 : 0;
+            if (scalar == 0)
+                return RetIntPair;
+
+            int offset = (int)IL2CPP.il2cpp_field_get_offset(field);
+            if (offset != scalarSizes.Count * scalar)
+                return RetIntPair; // padding or overlap: not an HFA
+            scalarSizes.Add(scalar);
+        }
+
+        if (scalarSizes.Count is >= 1 and <= 4 && scalarSizes.All(s => s == scalarSizes[0]))
+        {
+            if (scalarSizes[0] == 4) return RetHfaF32;
+            if (scalarSizes[0] == 8 && scalarSizes.Count <= 2) return RetHfaF64;
+        }
+        return RetIntPair;
+    }
+
+    /// <summary>
+    ///     iOS ARM64 native-&gt;managed trampoline. The managed entry returns void for
+    ///     value types and writes the result into the TLS sret buffer published by
+    ///     the native AAPCS64 bridge (aapcs64_stub.S), which restores x8 / x0-x1 /
+    ///     v0-v3 according to the calling convention before returning to IL2CPP.
+    /// </summary>
+    private DynamicMethodDefinition GenerateNativeToManagedTrampolineAapcs64(
+        MethodInfo targetManagedMethodInfo)
+    {
+        var managedReturnType = AccessTools.GetReturnedType(Original);
+        var isValueReturn = managedReturnType.IsSubclassOf(typeof(ValueType));
+        int returnSize = IntPtr.Size;
+        int retClass = RetPrimitive;
+        if (isValueReturn)
+        {
+            var classPtr = Il2CppClassPointerStore.GetNativeClassPointer(managedReturnType);
+            uint align = 0;
+            returnSize = (int)IL2CPP.il2cpp_class_value_size(classPtr, ref align);
+            retClass = ClassifyAapcs64Return(classPtr, returnSize);
+        }
+
+        int paramStartIndex = Original.IsStatic ? 0 : 1;
+        var managedParams = Original.GetParameters().Select(x => x.ParameterType).ToArray();
+        var unmanagedParams = new Type[managedParams.Length + paramStartIndex + 1];
+        if (!Original.IsStatic)
+            unmanagedParams[0] = typeof(IntPtr);
+        unmanagedParams[^1] = typeof(Il2CppMethodInfo*);
+        Array.Copy(managedParams.Select(TrampolineHelpers.NativeType).ToArray(), 0,
+            unmanagedParams, paramStartIndex, managedParams.Length);
+
+        var dmd = new DynamicMethodDefinition("(il2cpp -> managed/arm64) " + Original.Name,
+            isValueReturn ? typeof(void) : managedReturnType.NativeType(), unmanagedParams);
+
+        var il = dmd.GetILGenerator();
+        il.BeginExceptionBlock();
+
+        var indirectVariables = new LocalBuilder[managedParams.Length];
+        if (!Original.IsStatic)
+            EmitConvertArgumentToManaged(il, paramStartIndex - 1, Original.DeclaringType, out _);
+
+        for (var i = 0; i < managedParams.Length; ++i)
+            EmitConvertArgumentToManaged(il, i + paramStartIndex, managedParams[i], out indirectVariables[i]);
+
+        il.Emit(OpCodes.Call, targetManagedMethodInfo);
+
+        LocalBuilder managedReturnVariable = null;
+        LocalBuilder succeeded = il.DeclareLocal(typeof(bool));
+        if (managedReturnType != typeof(void))
+        {
+            managedReturnVariable = il.DeclareLocal(managedReturnType);
+            il.Emit(OpCodes.Stloc, managedReturnVariable);
+        }
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Stloc, succeeded);
+
+        for (var i = 0; i < managedParams.Length; ++i)
+        {
+            if (indirectVariables[i] == null) continue;
+            il.Emit(OpCodes.Ldarg_S, i + paramStartIndex);
+            il.Emit(OpCodes.Ldloc, indirectVariables[i]);
+            var directType = managedParams[i].GetElementType();
+            EmitConvertManagedTypeToIL2CPP(il, directType);
+            il.Emit(StIndOpcodes.TryGetValue(directType, out var stindOpcode) ? stindOpcode : OpCodes.Stind_I);
+        }
+
+        il.BeginCatchBlock(typeof(Exception));
+        il.Emit(OpCodes.Call, ReportExceptionMethodInfo);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Stloc, succeeded);
+        il.EndExceptionBlock();
+
+        if (managedReturnVariable != null)
+        {
+            var skip = il.DefineLabel();
+            il.Emit(OpCodes.Ldloc, succeeded);
+            il.Emit(OpCodes.Brfalse, skip);
+
+            if (isValueReturn)
+            {
+                // TLS sret buffer: caller's x8 (large struct) or bridge scratch (HFA / <=16B).
+                il.Emit(OpCodes.Call, GetAapcs64SretMethodInfo);
+                il.Emit(OpCodes.Ldloc, managedReturnVariable);
+                il.Emit(OpCodes.Call, ObjectBaseToPtrNotNullMethodInfo);
+                EmitUnbox(il);
+                il.Emit(OpCodes.Ldc_I4, returnSize);
+                il.Emit(OpCodes.Cpblk);
+            }
+            else
+            {
+                il.Emit(OpCodes.Ldloc, managedReturnVariable);
+                EmitConvertManagedTypeToIL2CPP(il, managedReturnType);
+            }
+            il.MarkLabel(skip);
+        }
+
+        il.Emit(OpCodes.Ret);
+
+        var managedEntry = dmd.Generate().CreateDelegate(
+            DelegateTypeFactory.instance.CreateDelegateType(typeof(void), unmanagedParams));
+        DelegateCache.Add(managedEntry);
+
+        IntPtr stub = CreateAapcs64Stub(Marshal.GetFunctionPointerForDelegate(managedEntry),
+            retClass, returnSize);
+        if (stub == IntPtr.Zero)
+            throw new InvalidOperationException("iOS: failed to allocate AAPCS64 native trampoline bridge");
+
+        var stubDelegate = Marshal.GetDelegateForFunctionPointer<Aapcs64StubEntry>(stub);
+        DelegateCache.Add(stubDelegate);
+
+        nativeDetour =
+            Il2CppInteropRuntime.Instance.DetourProvider.Create(originalNativeMethodInfo.MethodPointer, stubDelegate);
+        nativeDetour.Apply();
+        modifiedNativeMethodInfo.MethodPointer = nativeDetour.OriginalTrampoline;
 
         return dmd;
     }

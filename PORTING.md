@@ -51,9 +51,29 @@
 - `code_page.c`（新增）：供 MonoMod / Il2CppInterop / Dobby 共用的代码页原语（`BepInEx6IOS_ReadCode/WriteCode/MakeWritable/MakeExecutable/WriteTrampoline/AllocTrampoline/FlushICache`），与 Dobby 补丁同源 R200/R146 策略。
 - `build-ios.sh`：全链 DLL 打包入 `BepInEx/core`，编译宿主与 code_page，交叉编译 arm64 iPhoneOS dylib，校验关键导出符号。
 
-## 待真机验证的深水区（预留时间至 2028 春节，不赶）
+### 6. 自编译 MonoVM (`ios-host/mono/build_mono_ios.sh`)
+- 官方 `Microsoft.NETCore.App.Runtime.Mono.ios-arm64` 的 `libmonosgen-2.0.a` **不能在 iOS 启动**：`mono_arch_init` 调用 `mini_get_breakpoint_trampoline()`，而 `MONO_ARCH_HAVE_SDB_TRAMPOLINES` 未定义，直接 `g_assert_not_reached()`；且缺少 iOS W^X 写窗口翻转与 dllmap 支持。
+- 从 `dotnet/runtime v8.0.32` 源码编译，纳入 AUI 真机验证的补丁（移除 Nebula 专属 cctor 诊断/DEFER）：
+  - `mini-arm64.c` 跳过 sdb breakpoint trampoline
+  - `config.h.in` 中和 `DISABLE_JIT` / `DISABLE_DLLMAP` / `HAVE_PTHREAD_JIT_WRITE_PROTECT_NP`
+  - `mono-codeman.c` + `mono-mmap.c` R222 活跃写窗口翻转（每页 `mprotect` W^X，不用 iOS 不导出的 `pthread_jit_write_protect_np`）
+  - `libpthread.tbd` pjwp 符号桩、内存屏障退化、元数据列宽损坏兜底
+- CI 单独 job 编译并缓存产物（`actions/cache` key 含脚本 hash）。
 
-1. `Il2CppDetourMethodPatcher.GenerateNativeToManagedTrampoline`：AAPCS64 sret(x8) / HFA 返回规则与上游 `// TODO: Handle ARM`，需在真机 Unity IL2CPP ARM64 上逐类验证值类型返回。
-2. `mono_jit_set_aot_only` 与 Embedded Mono 在 iOS 下的 generic/breakpoint trampoline 行为（AUI 实测需要 aot-only 绕开 `g_assert_not_reached`），需与纯 IL BCL JIT 路线协调。
-3. JIT 冒烟路线 E/A 在具体 iOS 版本 + 调试器组合下的表现，必要时扩展 R220 风格 SIGBUS 自愈。
-4. Unity 版本差异：`global-metadata.dat` 实际位置、`il2cpp_init` 导出名、UnityFramework 加载时机。
+### 7. AAPCS64 native→managed 桥接 (`ios-host/aapcs64_stub.S`, `Il2CppDetourMethodPatcher`)
+- AAPCS64 用隐藏寄存器 `x8` 传 >16 字节返回缓冲区（不是 x64 SysV 的 `arg0`），HFA 通过 `v0-v3` 返回；托管 IL 签名无法表达 `x8`。
+- `aapcs64_stub.S`：通用汇编桥保存/恢复 x0-x7、q0-q7、x8、x30、x19/x20，捕获 x8 到 TLS 并发布给托管 trampoline，按 `ret_class` 归一化 x8 / x0-x1 / v0-v3 返回。
+- `code_page.c`：`BepInEx6IOS_CreateAapcs64Stub` 在 MAP_JIT 页生成每实例 stub（movz/movk x17=config、x16=bridge、br x16）。
+- `Il2CppDetourMethodPatcher`：iOS ARM64 分支通过 `il2cpp_class_get_fields` 递归检测 HFA，生成 void 返回 trampoline 并用 `cpblk` 写 TLS sret，支持大结构体/小结构体/HFA/基本类型全部返回类别；异常时通过 `succeeded` 标志跳过写回。
+
+### 8. 宿主运行参数与崩溃取证 (`ios-host/host.c`)
+- `NSHomeDirectory()` 替代 `getenv("HOME")` 与托管 `IOSPlatform.cs` 同源。
+- `mono_jit_init` 前设置 `MONO_DEBUG=explicit-null-checks`、`MONO_GC_PARAMS=major=marksweep`。
+- mono_jit_init 后链式接管 SIGSEGV/SIGBUS/SIGABRT/SIGILL：打印 fault 地址/PC/SP/页权限，匿名 JIT 页 RW 无 X 的取指 fault 原地翻回 R-X 自愈（R220/R247 策略），其余转发 mono 原 handler。
+- Unity 版本差异：`IOSNative.FindGlobalMetadata()` 多布局搜索 `global-metadata.dat`（不再由固定配置路径硬编码）。
+
+## 待真机验证（预留时间至 2028 春节，不赶）
+1. `aapcs64_stub.S` 在目标 iOS + arm64e 下的 PAC / `blr` 行为，以及各 Unity 版本 HFA 返回类型覆盖。
+2. 自编译 MonoVM 的 R222 活跃写窗口与宿主 `probe_jit_write_route` 路线 E/A 在具体 iOS 版本 + 调试器组合下的配合，必要时扩展页级 SIGBUS 自愈阈值。
+3. 各 Unity 版本 `UnityFramework` 加载时机、`il2cpp_init` 导出名与 metadata 实际位置。
+4. 真机完整加载 PC 模组（Harmony patch / Il2CppInterop 调用）回归验证。
