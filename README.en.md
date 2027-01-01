@@ -2,7 +2,7 @@
 
 > **Full source-level native iOS (arm64) port of the complete BepInEx 6 load chain**
 > Targets debug JIT (StikDebug / debugserver attach, `CS_DEBUGGED`). PC mods (including Il2CppInterop) are untouched.
-> The current self-heal chain is R261/R265; CI packaging and on-device verification are in progress, no release candidate yet.
+> The current self-heal chain is R261/R270; CI packaging and on-device verification are in progress, no release candidate yet.
 
 [简体中文](README.md) · [한국어](README.ko.md)
 
@@ -21,7 +21,7 @@ Inject libiceinex.dylib (raw disk write marker on constructor line 1 → PT_TRAC
   └─ JIT write-route smoke E/F/G/A/B/C/D (vm_region_64 real protection checks)
   └─ mach exception ports (task + all-thread thread-level) + stdio pipe capture
   └─ MonoVM (self-built dotnet/runtime v8.0.32 + iOS JIT/W^X patches, MAP_JIT, pure IL BCL)
-  └─ Chained crash forensics + JIT page SIGBUS self-heal + R261/R265 bad-branch redirect
+  └─ Chained crash forensics + JIT page SIGBUS self-heal + R261/R270 bad-branch redirect
   └─ dllmap: libSystem.* shim / dobby / GameAssembly* → this dylib / UnityFramework
   └─ Main thread mono_thread_attach + load iceinex/core/BepInEx.Unity.IL2CPP.dll
        └─ IOSDoorstop.Start()
@@ -47,7 +47,7 @@ Inject libiceinex.dylib (raw disk write marker on constructor line 1 → PT_TRAC
 
 - **execute-only code-page flipping (no brk)**: `ios-host/dobby/` includes three `.o` files rebuilt from the matching Dobby commit `b0176de`: `InstructionRelocationARM64.cc.patched`, `InterceptRouting.cpp.patched`, `code-patch-tool-darwin.cc.patched` (`vm_read` whole-page source read + signed page to anonymous page + microsecond thread freeze + self-write routing + `vm_write` read-back verification). `dobby_shim.c` only wraps BepInEx 6 two-phase `DobbyPrepare`/`DobbyCommit`/`DobbyDestroy`; upstream `dobby.cpp.o` is removed to avoid write-back crashes.
 - **R261 W^X instruction-fetch fault**: spins 8192 times waiting for Mono's active write window to close; only when closed and the page lacks X does it `vm_protect` back to R-X + `sys_icache_invalidate`, cap 4096 per page.
-- **R262/R264/R265 bad-branch redirect**: when `x16/x17 == PC` and ("PC and `pc-4` all zero" or "PC page `max` permanently non-executable"), verifies LR page is R-X and belongs to UnityFramework/iceInEx, then **unconditionally CPU-reads `*(volatile uint32_t*)(lr-4)`** (`vm_read_overwrite` on shared `__TEXT` returns success but fills zeros in chained handlers), decodes `bl imm26` / `blr Xn`, and corrects PC to the real target while leaving `LR` untouched. Cap 4096.
+- **R270 bad-branch redirect**: when `x16/x17 == PC` and any of five fault evidences holds (all zero | unmapped | `protection` or `max` lacking X | UDF data | confirmed pair), verifies LR page is R-X with no hardcoded image name, then **unconditionally CPU-reads `*(volatile uint32_t*)(lr-4)`** (`vm_read_overwrite` on shared `__TEXT` returns success but fills zeros in chained handlers), decodes `bl imm26` / `blr Xn`, verifies target validity, and corrects PC to the real target with `LR` untouched; a 64-slot confirmation table exempts pairs with hits >= 2 from the 4096 cap. R285/R287 guard waits out legal JIT W^X write windows and resumes in place, zero skip and zero forgery.
 - **Managed side**: `DetourNativeIOSPlatform.cs` uses `iceinex_*` native page flipping; `IOSUnityFramework.cs` registers `DllImportResolver` via `[ModuleInitializer]` to map 300+ `[DllImport("GameAssembly")]` to UnityFramework; `aapcs64_stub.S` + `Il2CppDetourMethodPatcher` handle `x8` sret and HFA return normalization.
 
 ## Repository layout

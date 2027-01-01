@@ -1,7 +1,7 @@
 # 빠른 시작
 
 > 디버그 JIT가 가능한 탈옥하지 않은 iOS 기기(iPad / iPhone)와 주입·재서명용 macOS 또는 Windows PC 대상입니다.
-> 현재 자가 복구 체인은 R261/R265 버전이며 CI 패키징 및 실기기 검증 진행 중, 배포 후보가 없습니다.
+> 현재 자가 복구 체인은 R261/R270 버전이며 CI 패키징 및 실기기 검증 진행 중, 배포 후보가 없습니다.
 
 [简体中文](QUICKSTART.md) · [English](QUICKSTART.en.md)
 
@@ -43,9 +43,9 @@ SideStore / Sideloadly / LiveContainer로 사이드로드 설치합니다.
 
 | 마커 | 의미 |
 |---|---|
-| `chained crash handlers installed` | R261 W^X 명령어 인출 fault + R265 잘못된 분기 리디렉트 활성 |
+| `chained crash handlers installed` | R261 W^X 인출 fault + R270 잘못된 분기 총처리 + R287 W^X 라이브락 가드 활성 |
 | `[R261] 取指fault #N` | W^X 페이지에 X가 없어 R-X로 전환해 자가 복구 |
-| `[R265] 坏跳转重定向 kind=...` | PC를 실제 AOT 목표로 보정, `(n=%d/4096)`은 현재 횟수 |
+| `[R270] 坏跳转重定向 kind=...` | PC를 실제 AOT 목표로 보정, `hits`는 확인 횟수, `(n=%d/4096)`은 현재 횟수 |
 | `[iceinex] ReadCode FAILED` | execute-only 페이지 `vm_read` 실패, 페이지 보호 확인 필요 |
 
 ## 자주 겪는 함정

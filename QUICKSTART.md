@@ -1,7 +1,7 @@
 # 快速上手
 
 > 面向非越狱 iOS 设备（iPad / iPhone）+ 调试 JIT，以及注入重签用的 macOS 或 Windows 电脑。
-> 当前自愈链为 R261/R265 版本，CI 打包与真机验收进行中，尚无发布候选。
+> 当前自愈链为 R261/R270 版本，CI 打包与真机验收进行中，尚无发布候选。
 
 [English](QUICKSTART.en.md) · [한국어](QUICKSTART.ko.md)
 
@@ -43,9 +43,9 @@ native/libSystem.*.dylib
 
 | 标记 | 含义 |
 |---|---|
-| `chained crash handlers installed` | R261 W^X 取指 fault + R265 坏跳转重定向已启用 |
+| `chained crash handlers installed` | R261 W^X 取指 fault + R270 坏跳转总处置 + R287 W^X 防活锁已启用 |
 | `[R261] 取指fault #N` | W^X 页无 X，已翻回 R-X 自愈 |
-| `[R265] 坏跳转重定向 kind=...` | PC 已修正到真实 AOT 目标，`(n=%d/4096)` 为当前计数 |
+| `[R270] 坏跳转重定向 kind=...` | PC 已修正到真实 AOT 目标，`hits` 为确认次数，`(n=%d/4096)` 为当前计数 |
 | `[iceinex] ReadCode FAILED` | `vm_read` 读 execute-only 页失败，需查页保护 |
 
 ## 常见坑

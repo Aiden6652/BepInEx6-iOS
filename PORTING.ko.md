@@ -75,9 +75,10 @@
 - **`PT_TRACE_ME`**: `CS_HARD`/`CS_KILL` 해제 및 `CS_DEBUGGED` 설정(`CS_DEBUGGED`는 프로세스 미종료만 담당, 서명 페이지 매핑은 `CS_HARD`가 여전히 거부), `PT_SIGEXC` + `EXC_SOFTWARE` 포트로 traced 프로세스의 신호 대기 방지.
 - **mach 예외 포트**(task 수준 + 0.5초마다 전 스레드 thread 수준 재장착, debugserver의 task 포트 덮어쓰기 대비), `EXC_BAD_ACCESS`가 BSD signal보다 먼저 fault 주소/PC/레지스터/PC_CTX 출력 후 `KERN_FAILURE` 회신해 mono로 포워드.
 - **체인 SIGSEGV/SIGBUS/SIGABRT/SIGILL 핸들러**: 재귀 센티넬로 double-fault 방지, 동일 페이지 스로틀, fault 페이지 prot/max/share 및 PC/LR 페이지 증거 수집; 비공개 익명 JIT 페이지의 명령어 인출 fault는 Mono 활성 쓰기 윈도우가 닫힐 때까지 대기 후 필요 시 제자리 R-X 전환 + icache 플러시 자가 복구, 나머지는 mono 원래 핸들러로 포워드.
-- **R261/R265 전체 자가 복구 체인**(실기기 검증 구현을 이 저장소 명명/경로에 맞게 이식):
+- **R261/R270 전체 자가 복구 체인**(실기기 검증된 범용 구현을 로더 체인에서 단방향 이식, 게임/IPA 전용 바이트 복원 제거):
   - R261 W^X 명령어 인출 fault: spin 8192(약 819ms)로 Mono 활성 쓰기 윈도우 대기, 윈도우가 열려 있으면 절대 선점하지 않음, 윈도우 종료 후 페이지에 X가 없을 때만 `vm_protect`로 R-X 전환 + `sys_icache_invalidate`, 페이지당 상한 4096.
-  - R262/R264/R265 잘못된 분기 리디렉트: `x16/x17 == PC`이고 「PC와 pc-4 전부 0」또는「PC 페이지 max 영구 실행 불가」일 때 LR 페이지가 R-X이고 UnityFramework/iceinex 소속인지 검증 후 **무조건 CPU 직독 `*(volatile uint32_t*)(lr-4)`**(체인 fault 핸들러에서 shared `__TEXT`에 대한 `vm_read_overwrite`는 성공을 반환하지만 0을 채움), `bl imm26` / `blr Xn` 동시 디코드해 PC를 실제 실행 가능 목표로 보정하고 LR 유지 → AOT 함수가 정상 실행·반환. 반복 방지 상한 4096. 합법 W^X 윈도우(max에 X 포함, PC가 합법 JIT 명령)는 절대 오판하지 않음.
+  - R262/R264/R265/R270 잘못된 분기 총처리: `x16/x17 == PC`이고 5가지 이상 징후 중 하나(PC와 pc-4 전부 0 | PC 페이지 미매핑 | PC 페이지 `protection` 또는 `max`에 X 없음 | PC 상위 16비트 0 / UDF 데이터 | 확인된 `(LR,target)` 쌍)일 때 LR 페이지가 R-X인지 검증(이미지명 하드코딩 없음, mono dylib 및 기타 이미지 포함) 후 **무조건 CPU 직독 `*(volatile uint32_t*)(lr-4)`**(체인 fault 핸들러에서 shared `__TEXT`에 대한 `vm_read_overwrite`는 성공을 반환하지만 0을 채움), `bl imm26` / `blr Xn` 디코드 및 target 페이지 R-X·유효 명령 검증(`shared==1` 요구 없음, mono JIT 페이지 포함), PC를 실제 목표로 보정하고 LR 유지 → AOT 함수가 정상 실행·반환. 64슬롯 `(LR,target)` 확인 표는 hits ≥ 2 항목을 절대 축출하지 않으며 4096 전역 상한에서 면제.
+  - R285/R287 W^X 가드: 현재 `protection`에 X가 없으면 실행 불가 착지로 판정, 단 `max`에 X가 있으면 2500×2ms spin으로 PC 페이지의 R-X 복귀를 기다린 뒤 제자리 재실행(리디렉트 0, 스킵 0)하여 합법 JIT 쓰기 윈도우 오판으로 인한 라이브락 방지.
 - **JIT 스모크** E/F/G/A/B/C/D 6경로(`vm_region_64` 실제 보호 비트 검증으로 mprotect 가짜 성공 식별); 디버그 JIT 대기 60s(`BEPINEX6_JIT_WAIT_MS`로 덮어쓰기 가능); 8MB boot 스레드 스택 + 메인 스레드 `CFRunLoopRunInMode` 펌프, PC Doorstop 동기 블로킹 의미 정렬 및 워치독 회피.
 - Unity 버전 차이: `IOSNative.FindGlobalMetadata()`가 `global-metadata.dat` 다중 레이아웃 검색(고정 설정 경로 하드코딩 제거).
 
@@ -86,4 +87,4 @@
 2. 자체 컴파일 MonoVM 활성 쓰기 윈도우와 호스트 6경로 JIT 스모크의 특정 iOS + 디버거 조합 간 상호 작용, 필요 시 페이지 수준 SIGBUS 자가 복구 임계값 확장.
 3. Unity 버전별 `UnityFramework` 로드 시점, `il2cpp_init` 내보내기 이름, metadata 실제 위치.
 4. PC 모드 전체 로드(Harmony patch / Il2CppInterop 호출) 실기기 회귀 검증.
-5. 잘못된 분기 리디렉트 상한 4096 및 페이지 단위 자가 복구 임계값으로 실기기 재검증.
+5. R270 잘못된 분기 총처리(64슬롯 확인 표, 상한 4096 및 면제)와 R287 W^X 라이브락 가드 실기기 재검증.

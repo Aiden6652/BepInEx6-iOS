@@ -696,21 +696,31 @@ static void log_crash(int sig, siginfo_t *si, void *ucv) {
     if (g_logfp) fflush(g_logfp);
 }
 
-/* [R265-port] Full AUI on-device verified self-heal chain, ported into the
- * iceinex host architecture:
+/* [R270-port] Generic on-device-verified bad-branch self-heal (from AUI chain,
+ * stripped of game/IPA-specific byte restoration):
  *   - R261 W^X fetch fault: spin 8192 (~819ms) for Mono active write window,
  *     NEVER flip while the window is still open; only flip R-X if page has no X.
- *   - R262/R264/R265 bad branch: when PC is hijacked to a zeroed stack page OR
- *     a permanently non-executable data page (max has no X), decode LR-4 via
- *     direct CPU read (vm_read_overwrite returns KERN_SUCCESS but fills 0 on
- *     shared __TEXT inside chained fault handlers), handle bl imm26 + blr Xn,
- *     and redirect PC to the real AOT target while leaving LR untouched.
- * W^X window (max=0x7 includes X and PC holds valid JIT code) is never stolen. */
+ *   - R262/R264/R265/R270 bad branch: when indirect branch register x16/x17 == PC
+ *     and PC shows deterministic fault evidence (zeroed / unmapped / non-exec /
+ *     UDF data / confirmed pair), decode LR-4 via direct CPU read (vm_read can
+ *     succeed with zeros on shared __TEXT inside chained fault handlers), handle
+ *     bl imm26 + blr Xn, and redirect ucontext PC to the real target while
+ *     leaving LR untouched: the AOT function really executes and returns.
+ *   - R285: current protection lacking X (even when max includes X) is a valid
+ *     fetch-fault evidence; R287 waits out legal Mono JIT W^X write windows so
+ *     PC retries in place instead of livelocking on a trampoline.
+ *   - 64-slot confirmed (LR,target) table: hits >= 2 are never evicted and
+ *     exempt from the 4096 global quota; LR / target only require R-X pages
+ *     (no hardcoded image name or shared==1), covering mono / JIT code pages. */
+typedef struct { uintptr_t lr, target; int hits; } iceinex_badpair_t;
+static iceinex_badpair_t g_r270_pairs[64];
 static int g_r265_rescues = 0;
+static int g_r287_logs = 0;
 
 static int try_heal_bad_branch(int sig, siginfo_t *si, void *ucv) {
 #ifdef __arm64__
-    if ((sig != SIGBUS && sig != SIGSEGV) || !ucv || g_r265_rescues >= 4096) return 0;
+    (void)si;
+    if ((sig != SIGBUS && sig != SIGSEGV) || !ucv) return 0;
     ucontext_t *uc = (ucontext_t *)ucv;
     arm_thread_state64_t *ss = &uc->uc_mcontext->__ss;
     uintptr_t pc = (uintptr_t)ss->__pc;
@@ -719,6 +729,10 @@ static int try_heal_bad_branch(int sig, siginfo_t *si, void *ucv) {
     uintptr_t x17 = (uintptr_t)ss->__x[17];
     if (!pc || lr < 4 || (x17 != pc && x16 != pc)) return 0;
 
+    Dl_info di;
+    int have_di = dladdr((void *)lr, &di);
+
+    /* LR page must be R-X; no image-name hardcoding (mono dylib / JIT also valid). */
     vm_address_t alr = (vm_address_t)lr;
     vm_size_t slr = 0;
     vm_region_basic_info_data_64_t blr; memset(&blr, 0, sizeof(blr));
@@ -729,11 +743,7 @@ static int try_heal_bad_branch(int sig, siginfo_t *si, void *ucv) {
         lr >= alr && lr < alr + slr && (blr.protection & VM_PROT_EXECUTE);
     if (!lr_exec) return 0;
 
-    Dl_info di;
-    if (!dladdr((void *)lr, &di) || !di.dli_fname ||
-        !(strstr(di.dli_fname, "UnityFramework") ||
-          strstr(di.dli_fname, "iceinex"))) return 0;
-
+    /* PC fault evidence, five-way OR. */
     uint32_t pcins = 1, pcins_m4 = 1;
     mach_msg_type_number_t rp = 0, rp_m4 = 0;
     int pc_zero =
@@ -749,14 +759,53 @@ static int try_heal_bad_branch(int sig, siginfo_t *si, void *ucv) {
     vm_region_basic_info_data_64_t bpc; memset(&bpc, 0, sizeof(bpc));
     mach_msg_type_number_t cpc = VM_REGION_BASIC_INFO_COUNT_64;
     mach_port_t opc = MACH_PORT_NULL;
-    int pc_noexec =
+    int pc_region_ok =
         pc >= 4 &&
         vm_region_64(mach_task_self(), &apc, &spc, VM_REGION_BASIC_INFO_64,
             (vm_region_info_t)&bpc, &cpc, &opc) == KERN_SUCCESS &&
-        pc >= apc && pc < apc + spc && !(bpc.max_protection & VM_PROT_EXECUTE);
-    if (!(pc_zero || pc_noexec)) return 0;
+        pc >= apc && pc < apc + spc;
+    int pc_unmapped = !pc_region_ok;
+    /* [R285] current protection OR max lacking X is an invalid fetch landing. */
+    int pc_noexec = pc_region_ok &&
+        (!(bpc.protection & VM_PROT_EXECUTE) ||
+         !(bpc.max_protection & VM_PROT_EXECUTE));
 
-    /* LR page is verified R-X: direct CPU read of LR-4, never trust vm_read. */
+    /* [R287] legal Mono JIT W^X write window: wait for PC page to become R-X
+     * and resume in place (zero redirect / zero skip). */
+    if (pc_noexec && pc_region_ok &&
+        (bpc.max_protection & VM_PROT_EXECUTE) &&
+        !(bpc.protection & VM_PROT_EXECUTE)) {
+        int wx_ok = 0;
+        for (int wr = 0; wr < 2500 && !wx_ok; wr++) {
+            vm_address_t aw = (vm_address_t)pc;
+            vm_size_t sw = 0;
+            vm_region_basic_info_data_64_t bw; memset(&bw, 0, sizeof(bw));
+            mach_msg_type_number_t cw = VM_REGION_BASIC_INFO_COUNT_64;
+            mach_port_t ow = MACH_PORT_NULL;
+            if (vm_region_64(mach_task_self(), &aw, &sw, VM_REGION_BASIC_INFO_64,
+                    (vm_region_info_t)&bw, &cw, &ow) == KERN_SUCCESS &&
+                pc >= aw && pc < aw + sw && (bw.protection & VM_PROT_EXECUTE)) {
+                wx_ok = 1;
+            } else {
+                usleep(2000);
+            }
+        }
+        if (wx_ok) {
+            if (g_r287_logs <= 32 || g_r287_logs % 100 == 0)
+                hlog("[R287] 合法 JIT W^X 窗口已恢复 R-X，PC=0x%lx 原地重跑(零重定向/零跳过)",
+                     (unsigned long)pc);
+            g_r287_logs++;
+            return 1;
+        }
+    }
+
+    int pc_udf = 0;
+    if (!pc_zero && pc_region_ok && (bpc.protection & VM_PROT_READ)) {
+        uint32_t w = *(volatile uint32_t *)pc;
+        pc_udf = ((w >> 16) == 0u);
+    }
+
+    /* Direct CPU read of LR-4: the only trusted source inside fault handlers. */
     uint32_t bl = *(volatile uint32_t *)(lr - 4);
     uintptr_t target = 0;
     int rn = -1;
@@ -768,28 +817,68 @@ static int try_heal_bad_branch(int sig, siginfo_t *si, void *ucv) {
         rn = (int)((bl >> 5) & 0x1f);
         target = (uintptr_t)ss->__x[rn];
     }
-    if (target < 16) return 0;
-    vm_address_t at = (vm_address_t)target;
-    vm_size_t st = 0;
-    vm_region_basic_info_data_64_t bt; memset(&bt, 0, sizeof(bt));
-    mach_msg_type_number_t ct = VM_REGION_BASIC_INFO_COUNT_64;
-    mach_port_t ot = MACH_PORT_NULL;
-    Dl_info dt;
-    if (vm_region_64(mach_task_self(), &at, &st, VM_REGION_BASIC_INFO_64,
-            (vm_region_info_t)&bt, &ct, &ot) == KERN_SUCCESS &&
-        target >= at && target < at + st && (bt.protection & VM_PROT_EXECUTE) &&
-        (bt.shared == 1 ||
-         (dladdr((void *)target, &dt) && dt.dli_fname &&
-          (strstr(dt.dli_fname, "UnityFramework") ||
-           strstr(dt.dli_fname, "iceinex"))))) {
-        ss->__pc = target;
-        g_r265_rescues++;
-        hlog("[R265] 坏跳转重定向 kind=%s pc=0x%lx -> target=0x%lx lr=0x%lx sym=%s max=0x%x sig=%d (n=%d/4096)",
-             rn >= 0 ? "blr-target" : "bl-target", (unsigned long)pc,
-             (unsigned long)target, (unsigned long)lr,
-             di.dli_sname ? di.dli_sname : "?", (unsigned int)bpc.max_protection,
-             sig, g_r265_rescues);
-        return 1;
+
+    /* (LR,target) confirmation table: confirmed pairs never evicted. */
+    int slot = -1, hits = 0;
+    if (target >= 16) {
+        for (int k = 0; k < 64; k++)
+            if (g_r270_pairs[k].lr == lr && g_r270_pairs[k].target == target) {
+                slot = k; hits = g_r270_pairs[k].hits; break;
+            }
+    }
+    int confirmed = (hits >= 2);
+    int pc_bad = pc_zero || pc_unmapped || pc_noexec || pc_udf || confirmed;
+    if (pc_bad && target >= 16) {
+        int target_ok = 0;
+        for (int retry = 0; retry < 513 && !target_ok; retry++) {
+            vm_address_t at = (vm_address_t)target;
+            vm_size_t st = 0;
+            vm_region_basic_info_data_64_t bt; memset(&bt, 0, sizeof(bt));
+            mach_msg_type_number_t ct = VM_REGION_BASIC_INFO_COUNT_64;
+            mach_port_t ot = MACH_PORT_NULL;
+            if (vm_region_64(mach_task_self(), &at, &st, VM_REGION_BASIC_INFO_64,
+                    (vm_region_info_t)&bt, &ct, &ot) == KERN_SUCCESS &&
+                target >= at && target < at + st && (bt.protection & VM_PROT_EXECUTE)) {
+                if (bt.protection & VM_PROT_READ) {
+                    uint32_t tins = *(volatile uint32_t *)target;
+                    target_ok = (tins != 0 && ((tins >> 16) != 0u));
+                } else {
+                    target_ok = 1; /* execute-only code page */
+                }
+            }
+            if (!target_ok) usleep(100);
+        }
+        if (target_ok) {
+            if (slot < 0) {
+                int best = -1, best_hits = 0x7fffffff;
+                for (int k = 0; k < 64; k++) {
+                    if (g_r270_pairs[k].hits == 0) { best = k; break; }
+                    if (g_r270_pairs[k].hits < 2 &&
+                        g_r270_pairs[k].hits < best_hits) {
+                        best_hits = g_r270_pairs[k].hits; best = k;
+                    }
+                }
+                if (best >= 0) {
+                    slot = best;
+                    g_r270_pairs[slot].lr = lr;
+                    g_r270_pairs[slot].target = target;
+                    g_r270_pairs[slot].hits = 0;
+                }
+            }
+            if (slot >= 0) hits = ++g_r270_pairs[slot].hits;
+            confirmed = (hits >= 2);
+            /* Confirmed pairs are exempt from the global 4096 quota. */
+            if (!confirmed && g_r265_rescues >= 4096) return 0;
+            ss->__pc = target;
+            g_r265_rescues++;
+            hlog("[R270] 坏跳转重定向 kind=%s pc=0x%lx -> target=0x%lx lr=0x%lx sym=%s prot=0x%x max=0x%x sig=%d hits=%d (n=%d/4096)",
+                 rn >= 0 ? "blr-target" : "bl-target", (unsigned long)pc,
+                 (unsigned long)target, (unsigned long)lr,
+                 (have_di && di.dli_sname) ? di.dli_sname : "?",
+                 (unsigned int)bpc.protection, (unsigned int)bpc.max_protection,
+                 sig, hits, g_r265_rescues);
+            return 1;
+        }
     }
 #else
     (void)sig; (void)si; (void)ucv;
@@ -900,7 +989,7 @@ static void install_chained_handlers(void) {
     sigaction(SIGABRT, &sa, &g_old_abrt);
     sigaction(SIGILL,  &sa, &g_old_ill);
     g_chained = 1;
-    hlog("chained crash handlers installed (R261 W^X fetch-fault + R265 bad-branch redirect active)");
+    hlog("chained crash handlers installed (R261 W^X fetch-fault + R270 bad-branch redirect + R287 W^X stall guard active)");
 }
 
 /* ===========================================================================

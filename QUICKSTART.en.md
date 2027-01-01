@@ -1,7 +1,7 @@
 # Quick start
 
 > For non-jailbroken iOS devices (iPad / iPhone) with debug JIT, plus a macOS or Windows machine for injection and re-signing.
-> The current self-heal chain is R261/R265; CI packaging and on-device verification are in progress, no release candidate yet.
+> The current self-heal chain is R261/R270; CI packaging and on-device verification are in progress, no release candidate yet.
 
 [简体中文](QUICKSTART.md) · [한국어](QUICKSTART.ko.md)
 
@@ -43,9 +43,9 @@ Key log markers:
 
 | Marker | Meaning |
 |---|---|
-| `chained crash handlers installed` | R261 W^X fetch-fault + R265 bad-branch redirect active |
+| `chained crash handlers installed` | R261 W^X fetch-fault + R270 bad-branch redirect + R287 W^X stall guard active |
 | `[R261] 取指fault #N` | W^X page lacks X, flipped back to R-X and self-healed |
-| `[R265] 坏跳转重定向 kind=...` | PC corrected to the real AOT target; `(n=%d/4096)` is the current count |
+| `[R270] 坏跳转重定向 kind=...` | PC corrected to the real AOT target; `hits` is confirmation count, `(n=%d/4096)` is the current count |
 | `[iceinex] ReadCode FAILED` | `vm_read` failed on an execute-only page; check page protection |
 
 ## Common pitfalls

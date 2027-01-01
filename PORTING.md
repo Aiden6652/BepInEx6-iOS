@@ -75,9 +75,10 @@
 - **`PT_TRACE_ME`** 清 `CS_HARD`/`CS_KILL` 并置 `CS_DEBUGGED`（`CS_DEBUGGED` 只管不杀进程，签名页映射仍被 `CS_HARD` 拒绝），配套 `PT_SIGEXC` + `EXC_SOFTWARE` 异常端口防 traced 进程收信号挂死。
 - **mach 异常端口**（task 级 + 每 0.5s 全线程补装 thread 级，防 debugserver 覆盖 task 端口），`EXC_BAD_ACCESS` 先于 BSD signal 打印 fault 地址/PC/寄存器/PC_CTX，回复 `KERN_FAILURE` 转发给 mono。
 - **链式接管 SIGSEGV/SIGBUS/SIGABRT/SIGILL**：递归哨兵防 double-fault、同页节流、fault 页 prot/max/share 与 PC/LR 页取证；私有匿名 JIT 页的取指 fault 先等待 Mono 活跃写窗口关闭，必要时原地翻回 R-X + 刷 icache 自愈，其余转发 mono 原 handler。
-- **R261/R265 全量自愈链**（真机验证实现，按本仓库命名/路径落地）：
+- **R261/R270 全量自愈链**（真机验证通用实现，单向搬自加载器链，剥离游戏/IPA 专属字节恢复）：
   - R261 W^X 取指 fault：spin 8192（约 819ms）等 Mono 活跃写窗口关闭，窗口仍开绝不抢翻；仅窗口关且页无 X 才 `vm_protect` 翻 R-X + `sys_icache_invalidate`，单页上限 4096。
-  - R262/R264/R265 坏跳转重定向：`x16/x17 == PC` 且「PC 与 pc-4 全 0」或「PC 页 max 永久无 X」时，验 LR 页 R-X 且归属 UnityFramework/iceinex，**无条件 CPU 直读 `*(volatile uint32_t*)(lr-4)`**（`vm_read_overwrite` 在链式 fault handler 中读 shared `__TEXT` 会返回成功却填 0），同时解 `bl imm26` / `blr Xn`，把 PC 修正到真实可执行目标、LR 不动，让 AOT 函数真执行并正常返回。上限 4096 次防循环。合法 W^X 窗口（max 含 X 且 PC 为合法 JIT 指令）绝不被误抢。
+  - R262/R264/R265/R270 坏跳转总处置：`x16/x17 == PC` 且命中五类异常证据之一（PC 与 pc-4 全 0｜PC 页未映射｜PC 页 `protection` 或 `max` 无 X｜PC 处高 16 位为 0 的 UDF 数据空间｜`(LR,target)` 已确认），验 LR 页 R-X（不硬编码 image 名，覆盖 mono dylib 与其他 image），**无条件 CPU 直读 `*(volatile uint32_t*)(lr-4)`**（`vm_read_overwrite` 在链式 fault handler 中读 shared `__TEXT` 会返回成功却填 0），解 `bl imm26` / `blr Xn`，验 target 页 R-X 且指令有效（不要求 `shared==1`，覆盖 mono JIT 页），把 PC 修正到真实目标、LR 不动，让 AOT 函数真执行并正常返回。64 槽 `(LR,target)` 确认表命中 ≥2 次即永不淘汰且豁免 4096 全局配额。
+  - R285/R287 W^X 护栏：`protection` 无 X 即算不可执行落点；若 `max` 含 X 则先 spin 2500×2ms 等 PC 页自身恢复 R-X，恢复后 PC 原地重跑（零重定向、零跳过），避免把合法 JIT 写窗口误判成坏跳转造成活锁。
 - **JIT 冒烟** E/F/G/A/B/C/D 六路线（内核 `vm_region_64` 真实保护位校验，识别 mprotect 假成功）；调试 JIT 等待 60s（可 `BEPINEX6_JIT_WAIT_MS` 覆盖）；8MB boot 线程栈 + 主线程 `CFRunLoopRunInMode` 泵浦，对齐 PC Doorstop 同步阻塞语义且避免看门狗。
 - Unity 版本差异：`IOSNative.FindGlobalMetadata()` 多布局搜索 `global-metadata.dat`（不再由固定配置路径硬编码）。
 
@@ -86,4 +87,4 @@
 2. 自编译 MonoVM 的活跃写窗口与宿主六路线 JIT 冒烟在具体 iOS 版本 + 调试器组合下的配合，必要时扩展页级 SIGBUS 自愈阈值。
 3. 各 Unity 版本 `UnityFramework` 加载时机、`il2cpp_init` 导出名与 metadata 实际位置。
 4. 真机完整加载 PC 模组（Harmony patch / Il2CppInterop 调用）回归验证。
-5. 真机复测 R265 坏跳转上限 4096 与页级自愈阈值。
+5. 真机复测 R270 坏跳转总处置（含 64 槽确认表、4096 配额与豁免）及 R287 W^X 防活锁护栏。

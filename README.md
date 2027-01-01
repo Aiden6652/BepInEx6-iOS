@@ -2,7 +2,7 @@
 
 > **BepInEx 6 完整加载链的 iOS (arm64) 全量源码级原生移植**
 > 面向调试 JIT（StikDebug / debugserver 附加，`CS_DEBUGGED`），PC 模组（含 Il2CppInterop）零改动。
-> 当前自愈链为 R261/R265 版本；CI 打包与真机验收进行中，尚无发布候选。
+> 当前自愈链为 R261/R270 版本；CI 打包与真机验收进行中，尚无发布候选。
 
 [English](README.en.md) · [한국어](README.ko.md)
 
@@ -21,7 +21,7 @@ iceInEx 是按官方 BepInEx 6 仓库魔改出的 iOS 原生加载链，不是�
   └─ JIT 写路线冒烟 E/F/G/A/B/C/D（vm_region_64 真实保护位校验）
   └─ mach 异常端口（task + 全线程 thread 级） + stdio 管道捕获
   └─ MonoVM（自编译 dotnet/runtime v8.0.32 + iOS JIT/W^X 补丁，MAP_JIT，纯 IL BCL）
-  └─ 链式崩溃取证 + JIT 页 SIGBUS 自愈 + R261/R265 坏跳转重定向
+  └─ 链式崩溃取证 + JIT 页 SIGBUS 自愈 + R261/R270 坏跳转总处置
   └─ dllmap: libSystem.* shim / dobby / GameAssembly* → 本 dylib / UnityFramework
   └─ 主线程 mono_thread_attach + 加载 iceinex/core/BepInEx.Unity.IL2CPP.dll
        └─ IOSDoorstop.Start()
@@ -47,7 +47,7 @@ iceInEx 是按官方 BepInEx 6 仓库魔改出的 iOS 原生加载链，不是�
 
 - **execute-only 代码页翻转（无 brk）**：`ios-host/dobby/` 纳入从同源 Dobby commit `b0176de` 重编的三个 `.o`：`InstructionRelocationARM64.cc.patched`、`InterceptRouting.cpp.patched`、`code-patch-tool-darwin.cc.patched`（`vm_read` 整页读源 + 签名页转匿名页 + 微秒级线程冻结 + 自写分流 + `vm_write` 读回校验）。`dobby_shim.c` 只做 BepInEx 6 两段式 `DobbyPrepare`/`DobbyCommit`/`DobbyDestroy` 薄封装，移除上游 `dobby.cpp.o` 以免写回签名页崩溃。
 - **R261 W^X 取指 fault**：spin 8192 次等 Mono 活跃写窗口关闭，仅在窗口关闭且页无 X 时 `vm_protect` 翻回 R-X + `sys_icache_invalidate`，单页上限 4096。
-- **R262/R264/R265 坏跳转重定向**：`x16/x17 == PC` 且「PC 与 `pc-4` 全 0」或「PC 页 `max` 永久无 X」时，验 LR 页 R-X 且归属 UnityFramework/iceInEx，**无条件 CPU 直读 `*(volatile uint32_t*)(lr-4)`**（链式处理器中 `vm_read_overwrite` 读 shared `__TEXT` 返回成功却填 0），解 `bl imm26` / `blr Xn`，把 PC 修正到真实目标、`LR` 不动。上限 4096。
+- **R270 坏跳转总处置**：`x16/x17 == PC` 且命中五类异常证据之一（全 0｜未映射｜`protection` 或 `max` 无 X｜UDF 数据｜已确认对），验 LR 页 R-X（不硬编码 image 名），**无条件 CPU 直读 `*(volatile uint32_t*)(lr-4)`**（链式处理器中 `vm_read_overwrite` 读 shared `__TEXT` 返回成功却填 0），解 `bl imm26` / `blr Xn` 并验 target 有效，把 PC 修正到真实目标、`LR` 不动；64 槽确认表命中 ≥2 豁免 4096 配额。R285/R287 护栏等待合法 JIT W^X 写窗口关闭后原地重跑，零跳过零伪造。
 - **纯托管侧**：`DetourNativeIOSPlatform.cs` 走 `iceinex_*` 原生页翻转；`IOSUnityFramework.cs` 用 `[ModuleInitializer]` 注册 `DllImportResolver` 把 300+ `[DllImport("GameAssembly")]` 映射到 UnityFramework；`aapcs64_stub.S` + `Il2CppDetourMethodPatcher` 处理 `x8` sret 与 HFA 返回归一化。
 
 ## 仓库结构
