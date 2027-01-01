@@ -45,7 +45,7 @@ Key log markers:
 |---|---|
 | `chained crash handlers installed` | R261 W^X fetch-fault + R265 bad-branch redirect active |
 | `[R261] 取指fault #N` | W^X page lacks X, flipped back to R-X and self-healed |
-| `[R265] 坏跳转重定向 kind=...` | PC corrected to the real AOT target; `(n=%d/256)` is the current count |
+| `[R265] 坏跳转重定向 kind=...` | PC corrected to the real AOT target; `(n=%d/4096)` is the current count |
 | `[iceinex] ReadCode FAILED` | `vm_read` failed on an execute-only page; check page protection |
 
 ## Common pitfalls

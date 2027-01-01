@@ -45,7 +45,7 @@ SideStore / Sideloadly / LiveContainer로 사이드로드 설치합니다.
 |---|---|
 | `chained crash handlers installed` | R261 W^X 명령어 인출 fault + R265 잘못된 분기 리디렉트 활성 |
 | `[R261] 取指fault #N` | W^X 페이지에 X가 없어 R-X로 전환해 자가 복구 |
-| `[R265] 坏跳转重定向 kind=...` | PC를 실제 AOT 목표로 보정, `(n=%d/256)`은 현재 횟수 |
+| `[R265] 坏跳转重定向 kind=...` | PC를 실제 AOT 목표로 보정, `(n=%d/4096)`은 현재 횟수 |
 | `[iceinex] ReadCode FAILED` | execute-only 페이지 `vm_read` 실패, 페이지 보호 확인 필요 |
 
 ## 자주 겪는 함정

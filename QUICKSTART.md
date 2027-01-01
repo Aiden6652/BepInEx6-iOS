@@ -45,7 +45,7 @@ native/libSystem.*.dylib
 |---|---|
 | `chained crash handlers installed` | R261 W^X 取指 fault + R265 坏跳转重定向已启用 |
 | `[R261] 取指fault #N` | W^X 页无 X，已翻回 R-X 自愈 |
-| `[R265] 坏跳转重定向 kind=...` | PC 已修正到真实 AOT 目标，`(n=%d/256)` 为当前计数 |
+| `[R265] 坏跳转重定向 kind=...` | PC 已修正到真实 AOT 目标，`(n=%d/4096)` 为当前计数 |
 | `[iceinex] ReadCode FAILED` | `vm_read` 读 execute-only 页失败，需查页保护 |
 
 ## 常见坑

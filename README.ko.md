@@ -47,7 +47,7 @@ libiceinex.dylib 주입(constructor 첫 줄 raw 디스크 기록 → PT_TRACE_ME
 
 - **execute-only 코드 페이지 플립(brk 없음)**: `ios-host/dobby/`에 동일 Dobby commit `b0176de`에서 재빌드한 세 `.o` 포함: `InstructionRelocationARM64.cc.patched`, `InterceptRouting.cpp.patched`, `code-patch-tool-darwin.cc.patched`(`vm_read` 전체 페이지 독출 + 서명 페이지 익명 페이지 전환 + 마이크로초 스레드 정지 + 자가 기록 분류 + `vm_write` 읽기 검증). `dobby_shim.c`는 BepInEx 6 2단계 `DobbyPrepare`/`DobbyCommit`/`DobbyDestroy`만 감싸며 업스트림 `dobby.cpp.o`를 제거해 쓰기 반환 크래시를 막습니다.
 - **R261 W^X 명령어 인출 fault**: Mono 활성 쓰기 윈도우가 닫힐 때까지 8192회 spin, 윈도우가 닫히고 페이지에 X가 없을 때만 `vm_protect`로 R-X 전환 + `sys_icache_invalidate`, 페이지당 상한 4096.
-- **R262/R264/R265 잘못된 분기 리디렉트**: `x16/x17 == PC`이고 「PC와 `pc-4` 전부 0」또는「PC 페이지 `max` 영구 실행 불가」일 때 LR 페이지가 R-X이고 UnityFramework/iceInEx 소속인지 확인 후 **무조건 CPU 직독 `*(volatile uint32_t*)(lr-4)`**(체인 핸들러에서 shared `__TEXT`에 대한 `vm_read_overwrite`는 성공을 반환하지만 0을 채움)로 `bl imm26` / `blr Xn`을 디코드해 PC를 실제 목표로 보정하고 `LR`은 유지합니다. 현재 상한 256, 다음 단계에서 4096 동기화 예정.
+- **R262/R264/R265 잘못된 분기 리디렉트**: `x16/x17 == PC`이고 「PC와 `pc-4` 전부 0」또는「PC 페이지 `max` 영구 실행 불가」일 때 LR 페이지가 R-X이고 UnityFramework/iceInEx 소속인지 확인 후 **무조건 CPU 직독 `*(volatile uint32_t*)(lr-4)`**(체인 핸들러에서 shared `__TEXT`에 대한 `vm_read_overwrite`는 성공을 반환하지만 0을 채움)로 `bl imm26` / `blr Xn`을 디코드해 PC를 실제 목표로 보정하고 `LR`은 유지합니다. 상한 4096.
 - **관리형 측**: `DetourNativeIOSPlatform.cs`가 `iceinex_*` 네이티브 페이지 플립 사용, `IOSUnityFramework.cs`가 `[ModuleInitializer]`로 `DllImportResolver`를 등록해 300여 개 `[DllImport("GameAssembly")]`를 UnityFramework에 매핑, `aapcs64_stub.S` + `Il2CppDetourMethodPatcher`가 `x8` sret 및 HFA 반환 정규화 처리.
 
 ## 저장소 구조

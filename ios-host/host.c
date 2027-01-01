@@ -710,7 +710,7 @@ static int g_r265_rescues = 0;
 
 static int try_heal_bad_branch(int sig, siginfo_t *si, void *ucv) {
 #ifdef __arm64__
-    if ((sig != SIGBUS && sig != SIGSEGV) || !ucv || g_r265_rescues >= 256) return 0;
+    if ((sig != SIGBUS && sig != SIGSEGV) || !ucv || g_r265_rescues >= 4096) return 0;
     ucontext_t *uc = (ucontext_t *)ucv;
     arm_thread_state64_t *ss = &uc->uc_mcontext->__ss;
     uintptr_t pc = (uintptr_t)ss->__pc;
@@ -784,7 +784,7 @@ static int try_heal_bad_branch(int sig, siginfo_t *si, void *ucv) {
            strstr(dt.dli_fname, "iceinex"))))) {
         ss->__pc = target;
         g_r265_rescues++;
-        hlog("[R265] 坏跳转重定向 kind=%s pc=0x%lx -> target=0x%lx lr=0x%lx sym=%s max=0x%x sig=%d (n=%d/256)",
+        hlog("[R265] 坏跳转重定向 kind=%s pc=0x%lx -> target=0x%lx lr=0x%lx sym=%s max=0x%x sig=%d (n=%d/4096)",
              rn >= 0 ? "blr-target" : "bl-target", (unsigned long)pc,
              (unsigned long)target, (unsigned long)lr,
              di.dli_sname ? di.dli_sname : "?", (unsigned int)bpc.max_protection,
