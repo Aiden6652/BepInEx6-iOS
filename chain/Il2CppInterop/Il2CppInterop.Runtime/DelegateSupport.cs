@@ -117,7 +117,8 @@ public static class DelegateSupport
         var returnType = managedMethod.ReturnType.NativeType();
 
         var managedParameters = managedMethod.GetParameters();
-        var nativeParameters = nativeMethod.GetParameters();
+        // [R305] 原有 nativeMethod.GetParameters() 返回值从未被使用，
+        // 却在 iOS 上踩坏掉的 RuntimeMethodInfo::GetParameters 原生反射链；删除该死调用。
         var parameterTypes = new Type[managedParameters.Length + 1 + 1]; // thisptr for target, methodInfo last arg
         parameterTypes[0] = typeof(IntPtr);
         parameterTypes[managedParameters.Length + 1] = typeof(Il2CppMethodInfo*);

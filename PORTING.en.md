@@ -37,6 +37,7 @@ Scope: **the entire load chain**, not a single BepInEx. All managed components a
 ### 3. Il2CppInterop (`chain/Il2CppInterop`)
 - `Il2CppInterop.Runtime/IOS/IOSUnityFramework.cs` (new): `[ModuleInitializer]` registers `NativeLibrary.SetDllImportResolver`, mapping 300+ `[DllImport("GameAssembly")]` in `IL2CPP.cs` to UnityFramework at source level; also parses dyld `__TEXT` segments for real base/size.
 - `Il2CppInterop.Runtime/IOS/Il2CppImageInfo.cs` (new): replaces `ProcessModule` abstraction; `InjectorHelpers.cs` / `MemoryUtils.cs` no longer depend on `Process.GetCurrentProcess().Modules` (unsupported on .NET 8 Mono iOS) or hardcoded `GameAssembly.dll`.
+- `Il2CppInterop.Runtime/DelegateSupport.cs` (R305): removed the unused `nativeMethod.GetParameters()` dead call from `GenerateNativeToManagedTrampoline` so delegate conversion no longer hits the broken `RuntimeMethodInfo::GetParameters` native reflection chain on iOS (ported from the on-device verified loader fix).
 - `Il2CppInterop.Common/XrefScans/XrefScannerLowLevel.cs`: disables x86-only Iced decoding / raw reads of execute-only pages on iOS ARM64; `InjectorHelpers.FindClassInit` uses native `il2cpp_*` exports instead.
 - `Il2CppInterop.HarmonySupport`: package reference switched to in-tree `HarmonyX`.
 

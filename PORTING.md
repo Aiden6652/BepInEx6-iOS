@@ -37,6 +37,7 @@
 ### 3. Il2CppInterop (`chain/Il2CppInterop`)
 - `Il2CppInterop.Runtime/IOS/IOSUnityFramework.cs`（新增）：`[ModuleInitializer]` 注册 `NativeLibrary.SetDllImportResolver`，把 `IL2CPP.cs` 中 300+ 个 `[DllImport("GameAssembly")]` 在源码层映射到 UnityFramework；同时实现 dyld `__TEXT` 段解析以取得真实基址/大小。
 - `Il2CppInterop.Runtime/IOS/Il2CppImageInfo.cs`（新增）：替换 `ProcessModule` 抽象；`InjectorHelpers.cs` / `MemoryUtils.cs` 不再依赖 `Process.GetCurrentProcess().Modules`（.NET 8 Mono iOS 不支持）和硬编码 `GameAssembly.dll` 模块名。
+- `Il2CppInterop.Runtime/DelegateSupport.cs`（R305）：`GenerateNativeToManagedTrampoline` 中删除从未被使用的 `nativeMethod.GetParameters()` 死调用，避免委托转换踩 iOS 上坏掉的 `RuntimeMethodInfo::GetParameters` 原生反射链（单向搬自加载器链真机修复）。
 - `Il2CppInterop.Common/XrefScans/XrefScannerLowLevel.cs`：iOS ARM64 上禁用 x86-only Iced 解码/execute-only 页裸读；`InjectorHelpers.FindClassInit` 走 `il2cpp_*` 原生导出替代路径。
 - `Il2CppInterop.HarmonySupport`：包引用改为 in-tree `HarmonyX`。
 

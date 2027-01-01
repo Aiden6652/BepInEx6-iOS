@@ -37,6 +37,7 @@
 ### 3. Il2CppInterop (`chain/Il2CppInterop`)
 - `Il2CppInterop.Runtime/IOS/IOSUnityFramework.cs`(신규): `[ModuleInitializer]`가 `NativeLibrary.SetDllImportResolver` 등록, `IL2CPP.cs`의 300여 개 `[DllImport("GameAssembly")]`를 소스 수준에서 UnityFramework에 매핑, dyld `__TEXT` 세그먼트 파싱으로 실제 base/size 획득.
 - `Il2CppInterop.Runtime/IOS/Il2CppImageInfo.cs`(신규): `ProcessModule` 추상화 대체; `InjectorHelpers.cs` / `MemoryUtils.cs`가 `Process.GetCurrentProcess().Modules`(.NET 8 Mono iOS 미지원) 및 하드코딩 `GameAssembly.dll`에 의존하지 않음.
+- `Il2CppInterop.Runtime/DelegateSupport.cs`(R305): `GenerateNativeToManagedTrampoline`에서 사용되지 않는 `nativeMethod.GetParameters()` 죽은 호출 제거, 대리자 변환이 iOS의 손상된 `RuntimeMethodInfo::GetParameters` 네이티브 리플렉션 체인을 밟지 않도록 함(실기기 검증 로더 수정 단방향 이식).
 - `Il2CppInterop.Common/XrefScans/XrefScannerLowLevel.cs`: iOS ARM64에서 x86 전용 Iced 디코드/execute-only 페이지 직접 독출 비활성화; `InjectorHelpers.FindClassInit`은 `il2cpp_*` 네이티브 내보내기 경로 사용.
 - `Il2CppInterop.HarmonySupport`: 패키지 참조를 in-tree `HarmonyX`로 변경.
 
