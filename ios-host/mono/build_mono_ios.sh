@@ -1,3 +1,4 @@
+#!/usr/bin/env bash
 # BepInEx6-iOS — build patched MonoVM (dotnet/runtime v8.0.32) for iOS arm64
 #
 # Derived from the on-device verified AUI-Mod-Loader scripts/build_mono_ios.sh.
@@ -8,7 +9,6 @@
 # and dllmap support. This script builds Mono from source with those fixes.
 # Nebula-specific cctor diagnostics/deferral (R115/R119) were removed.
 #
-#!/usr/bin/env bash
 # 从源码编译 mono for iOS arm64 —— 替换原「下载预编译包」方案。
 #
 # 崩溃根因（真机 .ips 栈 + mono 源码核对）：
