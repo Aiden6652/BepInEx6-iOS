@@ -11,7 +11,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MANAGED_DIR="${1:?usage: build-ios.sh <managed-dist-dir> <output-dir>}"
 OUT="${2:?usage: build-ios.sh <managed-dist-dir> <output-dir>}"
-CACHE="${CACHE_DIR:-$HOME/.cache/bepinex6-ios}"
+CACHE="${CACHE_DIR:-$HOME/.cache/iceinex}"
 MONO_VERSION="${MONO_VERSION:-8.0.32}"
 MONO_INSTALL="${MONO_INSTALL:-$HOME/mono-installs}"
 MIN_IOS="${MIN_IOS:-13.0}"

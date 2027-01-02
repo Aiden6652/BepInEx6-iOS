@@ -2,7 +2,7 @@
 //
 // Native runtime infrastructure (JIT capability, CS_HARD clearing, mach/BSD
 // crash forensics, SIGBUS JIT-page self-heal, MAP_JIT write-route smoke test,
-// stdio capture, dllmaps) is ported from the on-device verified AUI-Mod-Loader
+// stdio capture, dllmaps) is ported from the on-device verified Ice star
 // src/mono_host/nebula_mono_host.c (clone to local copy, strip Nebula-specific
 // game/time-slot/blob/cctor logic, keep the generic iOS MonoVM runtime).
 //
@@ -49,7 +49,7 @@
 #include <mach/arm/thread_status.h>
 /* iOS SDK 的 <ucontext.h> 是 XOPEN 弃用接口, 要求 _XOPEN_SOURCE;
    <sys/ucontext.h> 直接暴露 Darwin arm64 的 ucontext_t/uc_mcontext.__ss,
-   与 AUI-Mod-Loader 真机验证一致的写法。 */
+   与 Ice star 真机验证一致的写法。 */
 #include <sys/ucontext.h>
 #endif
 #include <mach-o/dyld.h>

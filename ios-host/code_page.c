@@ -6,7 +6,7 @@
  *   - MonoMod.RuntimeDetour DetourNativeIOSPlatform (HarmonyX native detours)
  *   - Il2CppInterop runtime (metadata / icall code-page access)
  *
- * Strategy (verified on-device in AUI-Mod-Loader, no brk / no debugger stub):
+ * Strategy (verified on-device in Ice star, no brk / no debugger stub):
  *   * vm_read / vm_read_overwrite reads execute-only (APRR) source pages.
  *   * Signed __TEXT pages carry max_protection without VM_PROT_WRITE. A whole
  *     page is converted once to an anonymous page (vm_read -> thread freeze ->
